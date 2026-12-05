@@ -248,7 +248,7 @@ class Engine:
         description = f"«{case['product']}»: оплата по заказу {case['payment_id'][:8]}"
         save_card = POLICY.get("link_via") == "api" or case["reason_group"] == "other_method"
         if save_card:  # новая карта нужна для следующих автосписаний — MCP сохранять карту не умеет
-            p = await yk.api_payment_link(amount, description, True, f"case{case['id']}-link-{secrets.token_hex(4)}", case["id"])
+            p = await yk.payment_link_saving_card(amount, description, f"case{case['id']}-link-{secrets.token_hex(4)}", case["id"])
             url = p["confirmation"]["confirmation_url"]
         else:
             p = await yk.mcp_create_payment(amount, description, case["id"])
@@ -467,7 +467,7 @@ class Engine:
         if not ok:
             await self.deliver(case, "Менеджер посмотрел запрос на возврат и свяжется с вами, чтобы обсудить детали.", role="manager")
             return "Отклонено, покупателю сообщили."
-        refund = await yk.api_refund(data["payment_id"], data["amount"], data["reason"], f"refund-{approval_id}", case["id"])
+        refund = await yk.refund(data["payment_id"], data["amount"], data["reason"], f"refund-{approval_id}", case["id"])
         check = await yk.mcp_get_refunds(data["payment_id"], case["id"])  # убеждаемся, что возврат виден в ЮKassa
         status = next((r["status"] for r in check if r["id"] == refund["id"]), refund.get("status"))
         store.log_decision(case["id"], "manager", "refund", data, f"возврат {refund['id']} {status}", True)
@@ -488,7 +488,7 @@ class Engine:
     async def autopay(self, case: dict, tag: str) -> bool:
         """Списание с сохранённой карты (только API). True — прошло."""
         amount = policy.remaining(case)
-        p = await yk.api_autopay(case["method_id"], amount, f"«{case['product']}»: повтор списания",
+        p = await yk.autopay(case["method_id"], amount, f"«{case['product']}»: повтор списания",
                                  f"case{case['id']}-{tag}-{case['retries']}", case["id"])
         store.run("INSERT OR IGNORE INTO payments(payment_id,customer_id,kind,purpose,amount,description,status,case_id,created_at)"
                   " VALUES(?,?,?,?,?,?,?,?,?)", p["id"], case["customer_id"], "autopay", "retry", amount,
@@ -707,7 +707,7 @@ class Engine:
         if scenario == "autopay":
             if not customer["method_id"]:
                 return "У покупателя нет сохранённой карты."
-            p = await yk.api_autopay(customer["method_id"], price, description, f"sim-{secrets.token_hex(6)}")
+            p = await yk.autopay(customer["method_id"], price, description, f"sim-{secrets.token_hex(6)}")
             store.run("INSERT INTO payments(payment_id,customer_id,kind,purpose,amount,description,status,method_id,created_at)"
                       " VALUES(?,?,?,?,?,?,?,?,?)", p["id"], customer_id, "autopay", "subscription", price, description,
                       p["status"], customer["method_id"], store.ts())
