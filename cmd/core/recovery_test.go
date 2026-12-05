@@ -31,17 +31,28 @@ func TestRecoveryFlow(t *testing.T) {
 			replacement := fmt.Sprintf("00000000-0000-0000-0000-%012d", i*10+2)
 			wrongAmount := fmt.Sprintf("00000000-0000-0000-0000-%012d", i*10+3)
 			var succeeded atomic.Bool
+			var declined atomic.Bool
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				shop, key, ok := r.BasicAuth()
-				if !ok || shop != "shop" || key != "key" {
+				if !ok || shop != "shop" || key != "test_key" {
 					w.WriteHeader(http.StatusUnauthorized)
+					return
+				}
+				if r.Method == http.MethodPost && r.URL.Path == "/payments" {
+					if r.Header.Get("Idempotence-Key") == "" {
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					fmt.Fprintf(w, `{"id":%q,"status":"pending","test":true,"confirmation":{"confirmation_url":"https://example.test/checkout"}}`, original)
 					return
 				}
 				id := strings.TrimPrefix(r.URL.Path, "/payments/")
 				status, amount, reason := "pending", "120.50", ""
 				switch id {
 				case original:
-					status, reason = "canceled", "insufficient_funds"
+					if declined.Load() {
+						status, reason = "canceled", "insufficient_funds"
+					}
 				case replacement:
 					if succeeded.Load() {
 						status = "succeeded"
@@ -56,10 +67,11 @@ func TestRecoveryFlow(t *testing.T) {
 			}))
 			defer upstream.Close()
 			mux := http.NewServeMux()
-			recoveryAPI{
+			api := recoveryAPI{
 				db: db, token: "internal",
-				payments: paymentClient{baseURL: upstream.URL, client: upstream.Client(), shopID: "shop", key: "key"},
-			}.register(mux)
+				payments: paymentClient{baseURL: upstream.URL, client: upstream.Client(), shopID: "shop", key: "test_key"},
+			}
+			api.register(mux)
 
 			request := func(method, path, body string, authorized bool, want int) *httptest.ResponseRecorder {
 				t.Helper()
@@ -81,6 +93,35 @@ func TestRecoveryFlow(t *testing.T) {
 			}
 			request("GET", "/internal/cases", "", false, 401)
 			webhook("payment.succeeded", original, 503)
+			if !early {
+				ctx := context.Background()
+				var simulatorOutput strings.Builder
+				if err := api.simulate(ctx, &simulatorOutput); err != nil {
+					t.Fatal(err)
+				}
+				if !strings.Contains(simulatorOutput.String(), original) {
+					t.Fatalf("simulator did not return payment ID: %s", simulatorOutput.String())
+				}
+				if err := api.pollPayments(ctx); err != nil {
+					t.Fatal(err)
+				}
+				pending := request("GET", "/internal/cases?status=open", "", true, 200)
+				if strings.TrimSpace(pending.Body.String()) != "[]" {
+					t.Fatalf("pending test payment opened a case: %s", pending.Body)
+				}
+				if _, err := db.Exec(ctx, `UPDATE tracked_payments SET next_check_at = now() WHERE payment_id = $1`, original); err != nil {
+					t.Fatal(err)
+				}
+				declined.Store(true)
+				if err := api.pollPayments(ctx); err != nil {
+					t.Fatal(err)
+				}
+				polled := request("GET", "/internal/cases?status=open", "", true, 200)
+				if !strings.Contains(polled.Body.String(), original) {
+					t.Fatalf("polling did not open a case: %s", polled.Body)
+				}
+			}
+			declined.Store(true)
 			webhook("payment.canceled", original, 200)
 			webhook("payment.canceled", original, 200)
 			rec := request("GET", "/internal/cases?status=open", "", true, 200)
@@ -114,6 +155,15 @@ func TestRecoveryFlow(t *testing.T) {
 				}
 			}
 			succeeded.Store(true)
+			if !early {
+				if err := api.pollPayments(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+				polled := request("GET", path, "", true, 200)
+				if !strings.Contains(polled.Body.String(), `"status":"paid"`) {
+					t.Fatalf("polling did not close the case: %s", polled.Body)
+				}
+			}
 			webhook("payment.succeeded", replacement, 200)
 			webhook("payment.succeeded", replacement, 200)
 			request("PUT", path+"/payments/"+replacement, "", true, 204)
