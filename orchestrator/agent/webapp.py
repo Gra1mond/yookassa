@@ -15,7 +15,8 @@ from aiogram.utils.web_app import safe_parse_webapp_init_data
 from aiohttp import web
 
 from . import brain as brain_mod
-from . import overrides, policy, report, store
+from . import overrides, policy, reminders, report, store
+from .llm import LLMError
 from .settings import COMPANY, DEFAULT_TEMPLATE_VARS, MANAGER_CODE, POLICY, TEMPLATES, TG_TOKEN
 
 log = logging.getLogger("webapp")
@@ -135,6 +136,7 @@ class AdminApp:
             "templates": [{"key": k, "label": label, "text": TEMPLATES.get(k, ""),
                            "changed": k in overrides.changed("templates")} for k, label in TEMPLATE_META],
             "template_vars": DEFAULT_TEMPLATE_VARS,
+            "smart_reminders": reminders.settings(),
             "metrics": metrics(),
             "approvals": approvals,
             "cases": [{"id": c["id"], "customer": c["customer"], "kind": c["kind"], "amount": c["amount"],
@@ -212,6 +214,28 @@ class AdminApp:
         overrides.save("templates", values)
         return web.json_response(self.state())
 
+    async def post_smart_reminders(self, request):
+        body = await request.json()
+        if not isinstance(body, dict):
+            raise web.HTTPBadRequest(text="Нужен объект с настройками.")
+        try:
+            values = reminders.validate_settings(body)
+        except ValueError as exc:
+            raise web.HTTPBadRequest(text=str(exc)) from exc
+        store.kv_set("smart_reminders", json.dumps(values, ensure_ascii=False))
+        return web.json_response(self.state())
+
+    async def preview_smart_reminder(self, request):
+        body = await request.json()
+        text = body.get("text") if isinstance(body, dict) else None
+        if not isinstance(text, str) or not text.strip() or len(text) > 500:
+            raise web.HTTPBadRequest(text="Введите сообщение длиной от 1 до 500 символов.")
+        try:
+            result = await self.engine.brain.preview_reminder(text.strip())
+        except (LLMError, ValueError) as exc:
+            raise web.HTTPServiceUnavailable(text="Модель для предпросмотра недоступна.") from exc
+        return web.json_response(result)
+
     async def post_company(self, request):
         body = await request.json()
         values = {k: (body.get(k) or "").strip()[:200] for k, _ in COMPANY_FIELDS if body.get(k)}
@@ -242,6 +266,8 @@ class AdminApp:
         app.router.add_post("/api/rules", self.post_rules)
         app.router.add_post("/api/policy", self.post_policy)
         app.router.add_post("/api/templates", self.post_templates)
+        app.router.add_post("/api/smart-reminders", self.post_smart_reminders)
+        app.router.add_post("/api/smart-reminders/preview", self.preview_smart_reminder)
         app.router.add_post("/api/company", self.post_company)
         app.router.add_post("/api/approval", self.post_approval)
         app.router.add_post("/api/case_mode", self.post_case_mode)

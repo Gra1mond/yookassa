@@ -9,7 +9,7 @@ import secrets
 from datetime import date, datetime, timedelta, timezone
 from typing import Protocol
 
-from . import go_core, overrides, policy, store
+from . import go_core, overrides, policy, reminders, store
 from . import yookassa as yk
 from .policy import Button
 from .settings import GO_CORE_URL, POLICY, TEMPLATES
@@ -343,6 +343,38 @@ class Engine:
         store.update_case(case["id"], postpones=case["postpones"] + 1)
         return f"Готово: {when:%d.%m.%Y} в 10:00 {what} на {policy.fmt_amount(policy.remaining(case))} ₽."
 
+    async def schedule_reminder(self, case: dict, raw_time: str) -> str:
+        go_case_id = self.go_case_id(case)
+        customer = store.customer(case["customer_id"])
+        if not go_case_id or case["status"] != "open" or case["mode"] != "agent" or customer["opted_out"]:
+            raise ValueError("Для этого случая нельзя поставить напоминание.")
+        when = reminders.validate_time(raw_time, store.now())
+        remote = await go_core.get_case(go_case_id)
+        if remote["status"] != "open" or not (remote["active_payment_id"] or remote["next_action"] == "offer_payment_link"):
+            raise ValueError("Сейчас для этого заказа нет доступной оплаты.")
+        confirmation = reminders.settings()["confirmation"].format(when=reminders.format_when(when))
+
+        # Повтор той же договорённости не тратит лимит. Новое время заменяет прежнее.
+        due = _iso(when)
+        db = store.db()
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            current = store.one("SELECT due_at FROM tasks WHERE case_id=? AND kind='agreed_reminder' "
+                                "AND status='pending'", case["id"])
+            if not current or current["due_at"] != due:
+                if store.case(case["id"])["postpones"] >= int(POLICY["max_postpones"]):
+                    raise ValueError("Для этого заказа исчерпан лимит переносов.")
+                store.run("UPDATE tasks SET status='canceled' WHERE case_id=? AND status='pending' "
+                          "AND kind IN ('reminder','pending_reminder','agreed_reminder')", case["id"])
+                store.run("INSERT INTO tasks(case_id,kind,due_at,created_at) VALUES(?,?,?,?)",
+                          case["id"], "agreed_reminder", due, store.ts())
+                store.run("UPDATE cases SET postpones=postpones+1, updated_at=? WHERE id=?", store.ts(), case["id"])
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        return confirmation
+
     async def split(self, case: dict, second_date: date) -> tuple[str, str | None]:
         if self.go_case_id(case):
             return "ОТКАЗ: для случая из Go пока доступна полная оплата.", None
@@ -365,7 +397,8 @@ class Engine:
         customer = store.customer(case["customer_id"])
         store.run("UPDATE customers SET opted_out=1, method_id=NULL WHERE id=?", customer["id"])
         store.kv_set(f"opted_out_at:{customer['id']}", store.ts())
-        store.run("UPDATE tasks SET status='canceled' WHERE status='pending' AND kind IN ('retry','reminder') AND case_id IN "
+        store.run("UPDATE tasks SET status='canceled' WHERE status='pending' AND kind IN "
+                  "('retry','reminder','pending_reminder','agreed_reminder') AND case_id IN "
                   "(SELECT id FROM cases WHERE customer_id=?)", customer["id"])
         store.run("UPDATE cases SET method_id=NULL WHERE customer_id=?", customer["id"])
         await self.ch.to_manager(f"⛔ {customer['name']} отключил автосписания (376-ФЗ). Сохранённая карта больше не используется.",
@@ -576,16 +609,36 @@ class Engine:
                 store.log_call("tick", "scan", None, False, str(e))
             for task in store.all_("SELECT * FROM tasks WHERE status='pending' AND due_at<=? ORDER BY due_at", store.ts()):
                 case = store.case(task["case_id"])
-                if task["kind"] == "pending_reminder" and case and case["status"] == "open":
+                if task["kind"] in ("pending_reminder", "agreed_reminder") and case and case["status"] == "open":
                     try:
-                        await self.send_pending_reminder(task, case)
-                    except yk.YooKassaError as exc:
-                        store.log_call("go", "pending_reminder", case["id"], False, str(exc))
+                        if task["kind"] == "agreed_reminder":
+                            await self.send_agreed_reminder(task, case)
+                        else:
+                            await self.send_pending_reminder(task, case)
+                    except (yk.YooKassaError, ValueError) as exc:
+                        store.log_call("go", task["kind"], case["id"], False, str(exc))
                     continue
                 store.run("UPDATE tasks SET status='done' WHERE id=?", task["id"])
                 if not case or case["status"] != "open":
                     continue
                 await self.run_task(task, case)
+
+    async def send_agreed_reminder(self, task: dict, case: dict) -> None:
+        customer = store.customer(case["customer_id"])
+        if customer["opted_out"] or case["mode"] != "agent" or not customer["tg_chat_id"] or policy.is_quiet():
+            store.run("UPDATE tasks SET status='canceled' WHERE id=?", task["id"])
+            return
+        remote = await go_core.get_case(self.go_case_id(case))
+        active = remote["active_payment_id"]
+        if remote["status"] != "open" or not (active or remote["next_action"] == "offer_payment_link"):
+            store.run("UPDATE tasks SET status='canceled' WHERE id=?", task["id"])
+            return
+        if active and (await yk.mcp_get_payment(active, case["id"]))["status"] != "pending":
+            return
+        url, amount = await self.pay_link(case)
+        store.run("UPDATE tasks SET status='done' WHERE id=?", task["id"])
+        await self.deliver(case, policy.render("reminder", case, customer, amount=amount),
+                           [Button(f"Оплатить {policy.fmt_amount(amount)} ₽", url=url)])
 
     async def send_pending_reminder(self, task: dict, case: dict) -> None:
         customer = store.customer(case["customer_id"])
