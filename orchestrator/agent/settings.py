@@ -21,7 +21,7 @@ def _load_env(path: Path) -> None:
 _load_env(ROOT / ".env")
 
 # ЮKassa и wellflow доступны напрямую и так в разы быстрее; через VPN-прокси идёт только Telegram
-_DIRECT = "yookassa.ru,.yookassa.ru,wellflow.dev,.wellflow.dev"
+_DIRECT = "localhost,127.0.0.1,yookassa.ru,.yookassa.ru,wellflow.dev,.wellflow.dev"
 for _var in ("NO_PROXY", "no_proxy"):
     os.environ[_var] = ",".join(filter(None, [os.environ.get(_var, ""), _DIRECT]))
 
@@ -43,6 +43,8 @@ YK_SHOP_ID = env("YOOKASSA_SHOP_ID")
 YK_SECRET_KEY = env("YOOKASSA_SECRET_KEY")
 MCP_URL = env("YOOKASSA_MCP_URL", "https://mcp.yookassa.ru")
 MCP_TOKEN = env("YOOKASSA_MCP_TOKEN")
+GO_CORE_URL = env("GO_CORE_URL")
+CORE_INTERNAL_TOKEN = env("CORE_INTERNAL_TOKEN")
 
 TG_TOKEN = env("TELEGRAM_BOT_TOKEN")
 MANAGER_CODE = env("MANAGER_CODE", "")

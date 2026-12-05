@@ -1,7 +1,7 @@
 """Жизненный цикл случая. Всё, что двигает деньги или считает суммы и даты, — здесь, в коде.
 
 Кнопки покупателя и инструменты модели вызывают одни и те же действия, поэтому проверки одинаковы.
-Пока ядра на Go нет, этот модуль сам ищет отказы (опрос MCP) и ведёт планировщик.
+При подключённом ядре Go поставляет открытые случаи и подтверждает итоговую оплату.
 """
 import asyncio
 import json
@@ -9,10 +9,10 @@ import secrets
 from datetime import date, datetime, timedelta, timezone
 from typing import Protocol
 
-from . import overrides, policy, store
+from . import go_core, overrides, policy, store
 from . import yookassa as yk
 from .policy import Button
-from .settings import POLICY, TEMPLATES
+from .settings import GO_CORE_URL, POLICY, TEMPLATES
 
 
 class Channel(Protocol):
@@ -33,6 +33,7 @@ class Engine:
         overrides.apply()  # правки из чата и мини-приложения поверх config/company.yaml
         self.ch = channel
         self.lock = asyncio.Lock()
+        self.link_lock = asyncio.Lock()
         self.brain = None  # подключается в brain.attach(), чтобы не было циклического импорта
 
     # ================= доставка =================
@@ -63,6 +64,9 @@ class Engine:
 
     # ================= поиск отказов =================
     async def scan(self) -> None:
+        if GO_CORE_URL:
+            await self.sync_go_cases()
+            return
         since = _iso(datetime.now(timezone.utc) - timedelta(days=3)).replace("+00:00", "Z")
         for p in await yk.mcp_list_payments("canceled", since):
             if store.one("SELECT 1 AS x FROM seen WHERE payment_id=?", p["id"]):
@@ -95,6 +99,53 @@ class Engine:
                 store.run("INSERT OR IGNORE INTO seen(payment_id) VALUES(?)", row["payment_id"])
             if live["status"] == "succeeded":
                 await self.on_paid(store.case(row["case_id"]), float(live["amount"]["value"]))
+
+    async def sync_go_cases(self) -> None:
+        active = set()
+        for remote in await go_core.open_cases():
+            active.add(remote["id"])
+            original = remote["original_payment_id"]
+            known = store.one("SELECT * FROM payments WHERE payment_id=?", original)
+            if not known or remote["currency"] != "RUB":
+                continue
+            store.run("INSERT OR IGNORE INTO go_cases VALUES(?,?)", original, remote["id"])
+            if not known["case_id"]:
+                known["amount"] = remote["amount_minor"] / 100
+                await self.open_case(original, known, reason=remote["cancellation_reason"])
+
+        for case in store.all_("SELECT c.*, g.go_case_id FROM cases c JOIN go_cases g "
+                               "ON c.payment_id=g.original_payment_id WHERE c.status='open'"):
+            if case["go_case_id"] in active:
+                continue
+            remote = await go_core.get_case(case["go_case_id"])
+            if remote["status"] == "paid":
+                await self.on_paid(case, policy.remaining(case))
+            elif remote["status"] == "closed":
+                store.update_case(case["id"], status="closed", closed_at=store.ts())
+
+    async def bind_go_customer(self, go_case_id: str, customer_id: str) -> str:
+        async with self.lock:
+            customer = store.customer(customer_id)
+            if not customer or not customer["tg_chat_id"]:
+                return "Сначала привяжите Telegram тестового покупателя через /links."
+            remote = await go_core.get_case(go_case_id)
+            if remote["status"] != "open" or remote["currency"] != "RUB":
+                return "Нужен открытый кейс в RUB."
+            original = remote["original_payment_id"]
+            store.run("INSERT OR IGNORE INTO payments(payment_id,customer_id,kind,purpose,amount,description,status,created_at)"
+                      " VALUES(?,?,?,?,?,?,?,?)", original, customer_id, "checkout", "order",
+                      remote["amount_minor"] / 100, "Заказ из Go", "canceled", store.ts())
+            known = store.one("SELECT * FROM payments WHERE payment_id=?", original)
+            if known["customer_id"] != customer_id:
+                return "Исходный платёж уже связан с другим покупателем."
+            await self.sync_go_cases()
+            return f"Кейс Go #{go_case_id} связан с {customer_id}."
+
+    def go_case_id(self, case: dict) -> str | None:
+        if not GO_CORE_URL:
+            return None
+        row = store.one("SELECT go_case_id FROM go_cases WHERE original_payment_id=?", case["payment_id"])
+        return row["go_case_id"] if row else None
 
     async def enrich_reason(self, known: dict) -> None:
         store.run("UPDATE payments SET status='canceled' WHERE payment_id=?", known["payment_id"])
@@ -132,13 +183,19 @@ class Engine:
         await self.ch.to_manager(f"🆕 Случай #{case_id}: {customer['name']}, {policy.fmt_amount(case['amount'])} ₽, "
                                  f"{reason} — {policy.REASON_RU.get(reason, '')}", [], case_id)
 
+        if self.go_case_id(case) and customer["opted_out"]:
+            return
+
         if group == "technical" and case["method_id"] and POLICY.get("silent_retry_technical"):
             if await self.autopay(case, "silent"):
                 return
             store.update_case(case_id, reason_group="unclear")
             case = store.case(case_id)
 
-        text, buttons = await self.first_message(case)
+        if self.go_case_id(case) and policy.is_quiet():
+            text, buttons = policy.first_message(case, customer)
+        else:
+            text, buttons = await self.first_message(case)
         if case["amount"] > float(POLICY["manager_threshold_rub"]):
             store.kv_set(f"draft:{case_id}", text)
             store.update_case(case_id, manager_touched=1)
@@ -153,6 +210,10 @@ class Engine:
 
     # ================= действия (кнопки и инструменты модели) =================
     async def make_link(self, case: dict, amount: float | None = None, purpose: str = "recovery_link") -> tuple[str, float]:
+        go_case_id = self.go_case_id(case)
+        if go_case_id:
+            async with self.link_lock:
+                return await self.make_go_link(case, go_case_id, amount)
         amount = round(amount if amount is not None else policy.remaining(case), 2)
         if amount <= 0:
             raise ValueError("Долг уже оплачен.")
@@ -169,8 +230,51 @@ class Engine:
                   description, "pending", case["id"], url, store.ts())
         return url, amount
 
+    async def make_go_link(self, case: dict, go_case_id: str, amount: float | None) -> tuple[str, float]:
+        remote = await go_core.get_case(go_case_id)
+        remaining = remote["remaining_minor"] / 100
+        if remote["status"] != "open" or remaining <= 0:
+            raise ValueError("Долг уже закрыт.")
+        if amount is not None and round(amount, 2) != remaining:
+            raise ValueError("В этом сценарии доступна оплата всего остатка.")
+        key = f"go_link_candidate:{go_case_id}"
+        candidate = store.kv_get(key)
+        active = remote["active_payment_id"]
+        if active:
+            row = store.one("SELECT url FROM payments WHERE payment_id=?", active)
+            saved = json.loads(candidate) if candidate else None
+            if saved and saved["id"] == active:
+                url = saved["confirmation_url"]
+                self.save_go_link(case, saved, remaining)
+                store.run("DELETE FROM kv WHERE k=?", key)
+            else:
+                url = row["url"] if row else (await yk.mcp_get_payment(active, case["id"])).get("confirmation_url")
+            if not url:
+                raise ValueError("У активной попытки пока нет ссылки.")
+            return url, remaining
+        if remote["next_action"] != "offer_payment_link":
+            raise ValueError("Go пока не разрешает создать новую ссылку.")
+
+        # Храним созданную ссылку до PUT, чтобы сетевой сбой не породил ещё один платёж.
+        if candidate:
+            p = json.loads(candidate)
+        else:
+            p = await yk.mcp_create_payment(remaining, f"Оплата заказа {case['payment_id'][:8]}", case["id"])
+            store.kv_set(key, json.dumps({"id": p["id"], "confirmation_url": p["confirmation_url"]}))
+        await go_core.attach(go_case_id, p["id"])
+        self.save_go_link(case, p, remaining)
+        store.run("DELETE FROM kv WHERE k=?", key)
+        return p["confirmation_url"], remaining
+
+    def save_go_link(self, case: dict, p: dict, amount: float) -> None:
+        store.run("INSERT OR IGNORE INTO payments(payment_id,customer_id,kind,purpose,amount,status,case_id,url,created_at)"
+                  " VALUES(?,?,?,?,?,?,?,?,?)", p["id"], case["customer_id"], "checkout", "recovery_link",
+                  amount, "pending", case["id"], p["confirmation_url"], store.ts())
+
     async def pay_link(self, case: dict) -> tuple[str, float]:
         """Ссылка на остаток долга: живую неоплаченную переиспользуем, иначе создаём через MCP."""
+        if self.go_case_id(case):
+            return await self.make_link(case)
         # Брошенная оплата на сайте: исходный платёж ещё pending (ЮKassa отменит его сама ~через час) и по
         # его ссылке можно заплатить. Новая ссылка рядом с живой = риск двойной оплаты, поэтому даём исходную.
         original = store.one("SELECT url, amount FROM payments WHERE payment_id=? AND purpose='order' AND status='pending'",
@@ -192,6 +296,8 @@ class Engine:
         return policy.first_message(case, customer, url)
 
     def schedule(self, case: dict, when: date) -> str:
+        if self.go_case_id(case):
+            return "ОТКАЗ: перенос для случая из Go пока не подключён."
         if not POLICY.get("allow_postpone", True):
             return "ОТКАЗ: правила магазина не разрешают переносить оплату."
         error = policy.check_postpone(case, when)
@@ -210,6 +316,8 @@ class Engine:
         return f"Готово: {when:%d.%m.%Y} в 10:00 {what} на {policy.fmt_amount(policy.remaining(case))} ₽."
 
     async def split(self, case: dict, second_date: date) -> tuple[str, str | None]:
+        if self.go_case_id(case):
+            return "ОТКАЗ: для случая из Go пока доступна полная оплата.", None
         if not POLICY.get("allow_split"):
             return "ОТКАЗ: магазин не разрешает оплату частями. Это может решить только менеджер.", None
         error = policy.check_postpone(case, second_date)
