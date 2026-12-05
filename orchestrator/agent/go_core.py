@@ -34,3 +34,8 @@ async def attach(case_id: str, payment_id: str) -> None:
 
 async def register_original(payment_id: str) -> None:
     await request("PUT", f"/original-payments/{payment_id}")
+
+
+async def detach(case_id: str, payment_id: str) -> None:
+    """Снять неоплаченную попытку с кейса (например, ссылку на всю сумму, когда выбрали оплату частями)."""
+    await request("DELETE", f"/cases/{case_id}/payments/{payment_id}")

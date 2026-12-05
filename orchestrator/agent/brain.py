@@ -103,30 +103,28 @@ def core_text() -> str:
     return CORE_TEMPLATE.format(signature=COMPANY["signature"], name=COMPANY["name"])
 
 
-def limits_text(go_mode: bool = False) -> str:
-    """Лимиты из переключателей магазина — их же проверяет код. В случае из ядра Go описываем только то,
-    что ядро уже поддерживает, чтобы модель не обещала на словах действие, которого у неё нет."""
+def limits_text(go_mode: bool = False, can_retry: bool = False) -> str:
+    """Лимиты из переключателей магазина — их же проверяет код. Описываем ровно то, что доступно в этом кейсе,
+    чтобы модель не обещала на словах действие, которого у неё нет."""
     lines = ["Лимиты магазина (их проверяет система):"]
-    if go_mode:
-        if POLICY.get("allow_postpone", True):
-            lines.append(f"- оплатить позже: только напоминание со ссылкой в согласованное время (schedule_reminder), "
-                         f"не позже {POLICY['max_postpone_days']} дней от сегодня; автосписаний в этом сценарии нет — "
-                         f"не обещай списать деньги самостоятельно;")
+    if not POLICY.get("allow_postpone", True):
+        lines.append("- переносить оплату нельзя — не предлагай перенос; если покупатель настаивает, передай менеджеру;")
+    elif go_mode:
+        if can_retry:
+            lines.append(f"- оплатить позже: повтор списания с сохранённой карты в названный день (schedule_payment, "
+                         f"накануне покупатель получит предупреждение) или напоминание со ссылкой в согласованное время "
+                         f"(schedule_reminder); не позже {POLICY['max_postpone_days']} дней от сегодня;")
         else:
-            lines.append("- переносить оплату и договариваться о напоминании нельзя — не предлагай; если покупатель "
-                         "настаивает, передай менеджеру;")
-        lines.append("- в этом сценарии доступна только оплата всей суммы: частями не предлагай, просьбу о частях "
-                     "передай менеджеру;")
-    elif POLICY.get("allow_postpone", True):
+            lines.append(f"- оплатить позже: только напоминание со ссылкой в согласованное время (schedule_reminder), "
+                         f"не позже {POLICY['max_postpone_days']} дней; сохранённой карты нет — не обещай списать деньги сам;")
+    else:
         lines.append(f"- перенос оплаты: не позже {POLICY['max_postpone_days']} дней от сегодня, "
                      f"не больше {POLICY['max_postpones']} раз — schedule_payment;")
+    if POLICY.get("allow_split"):
+        lines.append(f"- оплата частями: до {POLICY.get('split_parts', 2)} частей — split_payment (ссылка на первую часть "
+                     f"сейчас, напоминание о следующей в названную дату);")
     else:
-        lines.append("- переносить оплату нельзя — не предлагай перенос; если покупатель настаивает, передай менеджеру;")
-    if not go_mode:
-        if POLICY.get("allow_split"):
-            lines.append(f"- оплата частями: до {POLICY.get('split_parts', 2)} частей — split_payment;")
-        else:
-            lines.append("- оплата частями запрещена — не предлагай её;")
+        lines.append("- оплата частями запрещена — не предлагай её;")
     if POLICY.get("allow_refund_requests", True):
         lines.append("- возврат: найди платёж (find_customer_payments) и оформи заявку (request_refund), "
                      "деньги переведёт менеджер после подтверждения;")
@@ -140,8 +138,9 @@ def business_rules() -> str:
     return store.kv_get("business_rules") or DEFAULT_RULES_PATH.read_text(encoding="utf-8").strip()
 
 
-def system_prompt(go_mode: bool = False) -> str:
-    return f"{core_text()}\n\n{limits_text(go_mode)}\n\nПравила магазина (их задал магазин):\n{business_rules()}"
+def system_prompt(go_mode: bool = False, can_retry: bool = False) -> str:
+    return (f"{core_text()}\n\n{limits_text(go_mode, can_retry)}\n\nПравила магазина (их задал магазин):\n"
+            f"{business_rules()}")
 
 
 def active_tools() -> list[dict]:
@@ -189,16 +188,9 @@ class Brain:
                 f"Переносов использовано: {case['postpones']} из {POLICY['max_postpones']}; "
                 f"крайняя дата: {policy.postpone_limit(case):%d.%m.%Y}",
             ]
-            if go_mode:
-                card.append("Доступно в этом сценарии: ссылка на оплату всей суммы и напоминание в согласованное время; "
-                            "оплаты частями и автосписания нет")
-            else:
-                card.append(f"Оплата частями: {'разрешена, ' + str(POLICY.get('split_parts', 2)) + ' части' if POLICY.get('allow_split') else 'запрещена'}")
-        if go_mode:
-            card.append(f"Сообщения об оплате: {'покупатель отказался' if c['opted_out'] else 'можно'}")
-        else:
-            card.append(f"Сохранённая карта для автосписаний: {'есть' if case.get('method_id') else 'нет'}; "
-                        f"автосписания {'отключены покупателем' if c['opted_out'] else 'включены'}")
+            card.append(f"Оплата частями: {'разрешена, ' + str(POLICY.get('split_parts', 2)) + ' части' if POLICY.get('allow_split') else 'запрещена'}")
+        card.append(f"Сохранённая карта для повтора списания: {'есть' if case.get('method_id') else 'нет'}; "
+                    f"автосписания {'отключены покупателем' if c['opted_out'] else 'включены'}")
         if tasks:
             card.append("Запланировано: " + "; ".join(f"{t['kind']} {t['due_at'][:16]}" for t in tasks))
         if acts:
@@ -216,14 +208,16 @@ class Brain:
             await self.engine.handoff(case, "модель не подключена", f"Событие: {event}", "")
             return TEMPLATES["handoff"], []
         go_mode = bool(self.engine.go_case_id(case))
-        prompt, tools = system_prompt(go_mode), active_tools()
+        can_retry = bool(case.get("method_id")) and not store.customer(case["customer_id"])["opted_out"]
+        prompt, tools = system_prompt(go_mode, can_retry), active_tools()
         if go_mode:
-            tools = [tool for tool in tools if tool["name"] not in ("schedule_payment", "split_payment")]
+            if not can_retry:  # без сохранённой карты повторять списание нечем
+                tools = [tool for tool in tools if tool["name"] != "schedule_payment"]
             if POLICY.get("allow_postpone", True):
-                prompt += "\n\n" + reminders.prompt()
+                prompt += "\n\n" + reminders.prompt(can_retry)
                 tools += REMINDER_TOOLS
             else:
-                prompt += "\nДля кейса Go недоступны перенос, напоминание по договорённости и автосписание."
+                prompt += "\nДля кейса Go недоступны перенос, напоминание по договорённости и повтор списания."
         session = self.llm.session(prompt, self.context(case) + f"\n\n<событие>\n{event}\n</событие>", tools)
         buttons: list[policy.Button] = []
         text = ""

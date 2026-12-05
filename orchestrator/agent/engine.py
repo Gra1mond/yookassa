@@ -166,6 +166,10 @@ class Engine:
                     store.run("UPDATE payments SET status='canceled' WHERE payment_id=?", original)
                     store.run("UPDATE tasks SET status='canceled' WHERE case_id=? AND kind='pending_reminder' "
                               "AND status='pending'", case["id"])
+            if known["case_id"]:
+                case = store.case(known["case_id"])
+                if case and case["status"] == "open":
+                    await self.apply_go_progress(case, remote)
 
         for case in store.all_("SELECT c.*, g.go_case_id FROM cases c JOIN go_cases g "
                                "ON c.payment_id=g.original_payment_id WHERE c.status='open'"):
@@ -176,8 +180,52 @@ class Engine:
                 if case["reason"] == "abandoned":
                     store.run("UPDATE payments SET status='succeeded' WHERE payment_id=?", case["payment_id"])
                 await self.on_paid(case, policy.remaining(case))
+                await self.handle_overpaid(store.case(case["id"]), remote)
             elif remote["status"] == "closed":
                 store.update_case(case["id"], status="closed", closed_at=store.ts())
+
+        # уже закрытые кейсы: покупатель мог оплатить снятую ссылку позже — это переплата
+        recent = _iso(store.now() - timedelta(days=3))
+        for case in store.all_("SELECT c.*, g.go_case_id FROM cases c JOIN go_cases g ON c.payment_id=g.original_payment_id "
+                               "WHERE c.status='paid' AND c.closed_at>=?", recent):
+            await self.handle_overpaid(case, await go_core.get_case(case["go_case_id"]))
+
+    async def apply_go_progress(self, case: dict, remote: dict) -> None:
+        """Ядро зачло часть долга (оплата частями) — сообщаем покупателю, сколько осталось."""
+        left = round(remote["remaining_minor"] / 100, 2)
+        if left < policy.remaining(case) - 0.004:
+            await self.on_paid(case, round(policy.remaining(case) - left, 2))
+        await self.handle_overpaid(store.case(case["id"]), remote)
+
+    async def handle_overpaid(self, case: dict, remote: dict) -> None:
+        """Оплатили снятую ссылку сверх остатка: ядро зафиксировало переплату — заявка менеджеру на возврат."""
+        over = round((remote.get("overpaid_minor") or 0) / 100, 2)
+        seen = float(store.kv_get(f"overpaid_seen:{case['id']}", "0"))
+        if over <= seen + 0.004:
+            return
+        store.kv_set(f"overpaid_seen:{case['id']}", over)
+        extra = round(over - seen, 2)
+        target = None
+        for row in reversed(store.all_("SELECT payment_id FROM payments WHERE case_id=? AND purpose IN "
+                                       "('recovery_link','split_part','superseded') ORDER BY created_at", case["id"])):
+            live = await yk.mcp_get_payment(row["payment_id"], case["id"])
+            if live["status"] == "succeeded" and float(live["amount"]["value"]) >= extra:
+                target = row["payment_id"]
+                break
+        customer = store.customer(case["customer_id"])
+        text = (f"⚠️ Переплата {policy.fmt_amount(extra)} ₽ по случаю #{case['id']}, {customer['name']}: "
+                f"оплачена ссылка, которую заменили оплатой частями.")
+        buttons = []
+        if target:
+            payload = json.dumps({"payment_id": target, "amount": extra, "reason": "Переплата: оплачена заменённая ссылка"},
+                                 ensure_ascii=False)
+            approval_id = store.run("INSERT INTO approvals(case_id,kind,payload,created_at) VALUES(?,?,?,?)",
+                                    case["id"], "refund", payload, store.ts())
+            buttons = [Button(f"Вернуть {policy.fmt_amount(extra)} ₽", f"a:{approval_id}:ok"),
+                       Button("Отклонить", f"a:{approval_id}:no")]
+        else:
+            text += " Платёж для возврата не найден — проверьте в личном кабинете ЮKassa."
+        await self.ch.to_manager(text, buttons, case["id"])
 
     async def register_go_order(self, payment_id: str) -> None:
         await go_core.register_original(payment_id)
@@ -299,43 +347,58 @@ class Engine:
 
     async def make_go_link(self, case: dict, go_case_id: str, amount: float | None) -> tuple[str, float]:
         remote = await go_core.get_case(go_case_id)
-        remaining = remote["remaining_minor"] / 100
+        remaining = round(remote["remaining_minor"] / 100, 2)
         if remote["status"] != "open" or remaining <= 0:
             raise ValueError("Долг уже закрыт.")
-        if amount is not None and round(amount, 2) != remaining:
-            raise ValueError("В этом сценарии доступна оплата всего остатка.")
+        amount = remaining if amount is None else round(amount, 2)
+        if amount <= 0 or amount > remaining + 0.004:
+            raise ValueError("Сумма ссылки больше остатка долга.")
+        purpose = "recovery_link" if abs(amount - remaining) < 0.005 else "split_part"
         key = f"go_link_candidate:{go_case_id}"
         candidate = store.kv_get(key)
         active = remote["active_payment_id"]
         if active:
-            row = store.one("SELECT url FROM payments WHERE payment_id=?", active)
+            row = store.one("SELECT url, amount FROM payments WHERE payment_id=?", active)
             saved = json.loads(candidate) if candidate else None
             if saved and saved["id"] == active:
-                url = saved["confirmation_url"]
-                self.save_go_link(case, saved, remaining)
+                url, active_amount = saved["confirmation_url"], saved.get("amount", amount)
+                self.save_go_link(case, saved, active_amount, purpose)
                 store.run("DELETE FROM kv WHERE k=?", key)
+            elif row:
+                url, active_amount = row["url"], row["amount"]
             else:
-                url = row["url"] if row else (await yk.mcp_get_payment(active, case["id"])).get("confirmation_url")
-            if not url:
-                raise ValueError("У активной попытки пока нет ссылки.")
-            return url, remaining
+                live = await yk.mcp_get_payment(active, case["id"])
+                url, active_amount = live.get("confirmation_url"), float(live["amount"]["value"])
+            if abs(active_amount - amount) < 0.005:
+                if not url:
+                    raise ValueError("У активной попытки пока нет ссылки.")
+                return url, active_amount
+            if active == remote["original_payment_id"]:
+                raise ValueError("Пока открыта исходная оплата, сумму изменить нельзя — дай её ссылку.")
+            # Нужна другая сумма (например, часть вместо всей суммы): снимаем неоплаченную попытку в ядре.
+            await go_core.detach(go_case_id, active)
+            store.run("UPDATE payments SET purpose='superseded' WHERE payment_id=?", active)
+            store.log_decision(case["id"], "code", "detach_link", {"payment_id": active}, "ссылка заменена", True)
+            remote = await go_core.get_case(go_case_id)
         if remote["next_action"] != "offer_payment_link":
             raise ValueError("Go пока не разрешает создать новую ссылку.")
 
         # Храним созданную ссылку до PUT, чтобы сетевой сбой не породил ещё один платёж.
-        if candidate:
-            p = json.loads(candidate)
+        saved = json.loads(candidate) if candidate else None
+        if saved and abs(saved.get("amount", amount) - amount) < 0.005:
+            p = saved
         else:
-            p = await yk.mcp_create_payment(remaining, f"Оплата заказа {case['payment_id'][:8]}", case["id"])
-            store.kv_set(key, json.dumps({"id": p["id"], "confirmation_url": p["confirmation_url"]}))
+            note = "" if purpose == "recovery_link" else " (часть)"
+            p = await yk.mcp_create_payment(amount, f"Оплата заказа {case['payment_id'][:8]}{note}", case["id"])
+            store.kv_set(key, json.dumps({"id": p["id"], "confirmation_url": p["confirmation_url"], "amount": amount}))
         await go_core.attach(go_case_id, p["id"])
-        self.save_go_link(case, p, remaining)
+        self.save_go_link(case, p, amount, purpose)
         store.run("DELETE FROM kv WHERE k=?", key)
-        return p["confirmation_url"], remaining
+        return p["confirmation_url"], amount
 
-    def save_go_link(self, case: dict, p: dict, amount: float) -> None:
+    def save_go_link(self, case: dict, p: dict, amount: float, purpose: str = "recovery_link") -> None:
         store.run("INSERT OR IGNORE INTO payments(payment_id,customer_id,kind,purpose,amount,status,case_id,url,created_at)"
-                  " VALUES(?,?,?,?,?,?,?,?,?)", p["id"], case["customer_id"], "checkout", "recovery_link",
+                  " VALUES(?,?,?,?,?,?,?,?,?)", p["id"], case["customer_id"], "checkout", purpose,
                   amount, "pending", case["id"], p["confirmation_url"], store.ts())
 
     async def pay_link(self, case: dict) -> tuple[str, float]:
@@ -363,8 +426,10 @@ class Engine:
         return policy.first_message(case, customer, url)
 
     def schedule(self, case: dict, when: date) -> str:
-        if self.go_case_id(case):
-            return "ОТКАЗ: перенос для случая из Go пока не подключён."
+        customer = store.customer(case["customer_id"])
+        if self.go_case_id(case) and not (case["method_id"] and not customer["opted_out"]):
+            return ("ОТКАЗ: сохранённой карты нет — повторить списание нельзя. Договорись о напоминании "
+                    "(schedule_reminder) или дай ссылку на оплату.")
         if not POLICY.get("allow_postpone", True):
             return "ОТКАЗ: правила магазина не разрешают переносить оплату."
         error = policy.check_postpone(case, when)
@@ -378,9 +443,17 @@ class Engine:
             kind, what = "remind_link", "пришлём ссылку на оплату"
         store.run("INSERT INTO tasks(case_id,kind,due_at,amount,created_at) VALUES(?,?,?,?,?)",
                   case["id"], kind, _iso(due), policy.remaining(case), store.ts())
-        store.run("UPDATE tasks SET status='canceled' WHERE case_id=? AND kind='reminder' AND status='pending'", case["id"])
+        notice = ""
+        if kind == "retry":  # предупреждаем о списании накануне — покупатель успеет пополнить карту или отказаться
+            notice_at = due - timedelta(days=1)
+            if notice_at > store.now() + timedelta(hours=1):
+                store.run("INSERT INTO tasks(case_id,kind,due_at,amount,created_at) VALUES(?,?,?,?,?)",
+                          case["id"], "retry_notice", _iso(notice_at), policy.remaining(case), store.ts())
+                notice = " Накануне пришлём напоминание."
+        store.run("UPDATE tasks SET status='canceled' WHERE case_id=? AND kind IN ('reminder','agreed_reminder') "
+                  "AND status='pending'", case["id"])
         store.update_case(case["id"], postpones=case["postpones"] + 1)
-        return f"Готово: {when:%d.%m.%Y} в 10:00 {what} на {policy.fmt_amount(policy.remaining(case))} ₽."
+        return f"Готово: {when:%d.%m.%Y} в 10:00 {what} на {policy.fmt_amount(policy.remaining(case))} ₽.{notice}"
 
     async def schedule_reminder(self, case: dict, raw_time: str) -> str:
         go_case_id = self.go_case_id(case)
@@ -415,8 +488,6 @@ class Engine:
         return confirmation
 
     async def split(self, case: dict, second_date: date) -> tuple[str, str | None]:
-        if self.go_case_id(case):
-            return "ОТКАЗ: для случая из Go пока доступна полная оплата.", None
         if not POLICY.get("allow_split"):
             return "ОТКАЗ: магазин не разрешает оплату частями. Это может решить только менеджер.", None
         error = policy.check_postpone(case, second_date)
@@ -437,7 +508,7 @@ class Engine:
         store.run("UPDATE customers SET opted_out=1, method_id=NULL WHERE id=?", customer["id"])
         store.kv_set(f"opted_out_at:{customer['id']}", store.ts())
         store.run("UPDATE tasks SET status='canceled' WHERE status='pending' AND kind IN "
-                  "('retry','reminder','pending_reminder','agreed_reminder') AND case_id IN "
+                  "('retry','retry_notice','reminder','pending_reminder','agreed_reminder') AND case_id IN "
                   "(SELECT id FROM cases WHERE customer_id=?)", customer["id"])
         store.run("UPDATE cases SET method_id=NULL WHERE customer_id=?", customer["id"])
         await self.ch.to_manager(f"⛔ {customer['name']} отключил автосписания (376-ФЗ). Сохранённая карта больше не используется.",
@@ -503,6 +574,11 @@ class Engine:
         case = store.case(appr["case_id"])
         data = json.loads(appr["payload"])
         store.run("UPDATE approvals SET status=?, decided_at=? WHERE id=?", "approved" if ok else "rejected", store.ts(), approval_id)
+        if appr["kind"] == "retry":
+            if not ok:
+                return "Повтор списания отменён."
+            await self.run_retry(store.case(case["id"]))
+            return "Повтор списания выполнен — результат пришлю отдельно."
         if not ok:
             await self.deliver(case, "Менеджер посмотрел запрос на возврат и свяжется с вами, чтобы обсудить детали.", role="manager")
             return "Отклонено, покупателю сообщили."
@@ -535,12 +611,47 @@ class Engine:
         store.run("INSERT OR IGNORE INTO seen(payment_id) VALUES(?)", p["id"])
         store.update_case(case["id"], retries=case["retries"] + 1)
         store.log_decision(case["id"], "code", "autopay", {"tag": tag, "amount": amount}, p["status"], True)
+        customer = store.customer(case["customer_id"])
         if p["status"] == "succeeded":
+            go_case_id = self.go_case_id(case)
+            if go_case_id:
+                try:
+                    await go_core.attach(go_case_id, p["id"])  # ядро сверит платёж и зачтёт сумму
+                except yk.YooKassaError as e:
+                    await self.ch.to_manager(f"⚠️ Повтор списания по случаю #{case['id']} прошёл, но ядро его не приняло: "
+                                             f"{e}. Проверьте кейс.", [], case["id"])
+            await self.ch.to_manager(f"🔁 Повтор списания {policy.fmt_amount(amount)} ₽ у {customer['name']} прошёл.",
+                                     [], case["id"])
             await self.on_paid(store.case(case["id"]), amount, silent=(tag == "silent"))
             return True
         reason = (p.get("cancellation_details") or {}).get("reason", "unknown")
         store.kv_set(f"last_retry_reason:{case['id']}", reason)
+        await self.ch.to_manager(f"🔁 Повтор списания {policy.fmt_amount(amount)} ₽ у {customer['name']} не прошёл: "
+                                 f"{policy.REASON_RU.get(reason, reason)}.", [], case["id"])
         return False
+
+    async def run_retry(self, case: dict) -> None:
+        """Повтор списания в согласованную дату. Деньги двигает только код; при отказе пишет агент."""
+        customer = store.customer(case["customer_id"])
+        if customer["opted_out"] or not case["method_id"] or case["status"] != "open":
+            return
+        go_case_id = self.go_case_id(case)
+        if go_case_id:
+            remote = await go_core.get_case(go_case_id)
+            if remote["status"] != "open" or not remote["cancellation_reason"]:
+                return
+            active = remote["active_payment_id"]
+            if active and active != remote["original_payment_id"]:
+                await go_core.detach(go_case_id, active)  # неоплаченная ссылка больше не нужна — списываем с карты
+                store.run("UPDATE payments SET purpose='superseded' WHERE payment_id=?", active)
+        if not await self.autopay(case, "retry"):
+            reason = store.kv_get(f"last_retry_reason:{case['id']}", "unknown")
+            event = (f"Наступила согласованная дата. Повтор списания {policy.fmt_amount(policy.remaining(case))} ₽ "
+                     f"с сохранённой карты не прошёл: {policy.REASON_RU.get(reason, reason)}. "
+                     f"Напиши покупателю, что делать дальше.")
+            reply, buttons = await self.brain.respond(store.case(case["id"]), event)
+            if reply:
+                await self.proactive(store.case(case["id"]), reply, buttons)
 
     async def on_paid(self, case: dict, amount: float, silent: bool = False) -> None:
         paid = round((case["paid"] or 0) + amount, 2)
@@ -721,20 +832,28 @@ class Engine:
             url, amount = await self.make_link(case, task["amount"], "split_part" if task["amount"] < policy.remaining(case) else "recovery_link")
             await self.proactive(case, policy.render("reminder", case, customer, amount=amount),
                                  [Button(f"Оплатить {policy.fmt_amount(amount)} ₽", url=url)])
+        elif task["kind"] == "retry_notice":
+            pending = store.one("SELECT 1 AS x FROM tasks WHERE case_id=? AND kind='retry' AND status='pending'", case["id"])
+            if pending and not customer["opted_out"] and case["method_id"]:
+                due = store.one("SELECT due_at FROM tasks WHERE case_id=? AND kind='retry' AND status='pending'", case["id"])
+                when = datetime.fromisoformat(due["due_at"])
+                await self.proactive(case, f"{policy.first_name(customer)}, напоминаем: {when:%d.%m} в {when:%H:%M} повторим "
+                                           f"списание {policy.fmt_amount(policy.remaining(case))} ₽ с сохранённой карты. "
+                                           f"Если удобнее оплатить иначе или вы передумали — просто напишите.")
         elif task["kind"] == "retry":
             if customer["opted_out"] or not case["method_id"]:
                 return
             if POLICY.get("retry_needs_manager"):
-                await self.ch.to_manager(f"Повтор списания по случаю #{case['id']} ждёт подтверждения.", [], case["id"])
+                payload = json.dumps({"amount": policy.remaining(case)}, ensure_ascii=False)
+                approval_id = store.run("INSERT INTO approvals(case_id,kind,payload,created_at) VALUES(?,?,?,?)",
+                                        case["id"], "retry", payload, store.ts())
+                await self.ch.to_manager(
+                    f"🔁 Повтор списания {policy.fmt_amount(policy.remaining(case))} ₽ у {customer['name']} "
+                    f"(случай #{case['id']}) ждёт подтверждения: покупатель согласовал эту дату.",
+                    [Button(f"Списать {policy.fmt_amount(policy.remaining(case))} ₽", f"a:{approval_id}:ok"),
+                     Button("Не списывать", f"a:{approval_id}:no")], case["id"])
                 return
-            if not await self.autopay(case, "retry"):
-                reason = store.kv_get(f"last_retry_reason:{case['id']}", "unknown")
-                event = (f"Наступила согласованная дата. Повтор списания {policy.fmt_amount(policy.remaining(case))} ₽ "
-                         f"с сохранённой карты не прошёл: {policy.REASON_RU.get(reason, reason)}. "
-                         f"Напиши покупателю, что делать дальше.")
-                reply, buttons = await self.brain.respond(store.case(case["id"]), event)
-                if reply:
-                    await self.proactive(store.case(case["id"]), reply, buttons)
+            await self.run_retry(case)
 
     # ================= симуляция для демо =================
     async def simulate(self, scenario: str, customer_id: str) -> str:

@@ -58,11 +58,13 @@ def validate_time(raw: str, now: datetime) -> datetime:
     return when
 
 
-def prompt() -> str:
+def prompt(can_retry: bool = False) -> str:
     config = settings()
     examples = {key: config[key].splitlines() for key in ("schedule_examples", "clarify_examples")}
     return ("Используй schedule_reminder только когда из ответа и истории ясны день и время. "
             "Относительное время вычисляй от текущего времени магазина. Не додумывай час и не обещай "
             "напоминание до сохранения задачи. Для неоднозначного времени вызови ask_reminder_time. "
-            "Договорённость означает только сообщение со ссылкой. Автосписание для кейса Go недоступно.\n"
-            "Примеры фраз покупателя:\n" + json.dumps(examples, ensure_ascii=False))
+            + ("Если покупатель просит списать деньги с карты в определённый день, используй schedule_payment — это повтор "
+               "списания с сохранённой карты; schedule_reminder — только сообщение со ссылкой.\n" if can_retry else
+               "Договорённость означает только сообщение со ссылкой. Сохранённой карты нет — списать сам не можешь.\n")
+            + "Примеры фраз покупателя:\n" + json.dumps(examples, ensure_ascii=False))
