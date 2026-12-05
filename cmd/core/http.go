@@ -15,9 +15,10 @@ import (
 )
 
 type recoveryAPI struct {
-	db       *pgxpool.Pool
-	payments paymentClient
-	token    string
+	db              *pgxpool.Pool
+	payments        paymentClient
+	token           string
+	reminderMinutes int
 }
 
 func (a recoveryAPI) register(mux *http.ServeMux) {
@@ -25,6 +26,43 @@ func (a recoveryAPI) register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /internal/cases", a.internal(a.listCases))
 	mux.HandleFunc("GET /internal/cases/{case_id}", a.internal(a.getCase))
 	mux.HandleFunc("PUT /internal/cases/{case_id}/payments/{payment_id}", a.internal(a.linkPayment))
+	mux.HandleFunc("PUT /internal/original-payments/{payment_id}", a.internal(a.registerOriginal))
+}
+
+func (a recoveryAPI) registerOriginal(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("payment_id")
+	if !paymentIDPattern.MatchString(id) {
+		http.Error(w, "invalid payment ID", http.StatusBadRequest)
+		return
+	}
+	p, err := a.payments.get(r.Context(), id)
+	if err != nil {
+		upstreamError(w, err)
+		return
+	}
+	amount, err := p.minorUnits()
+	if errors.Is(err, errUnsupportedCurrency) {
+		http.Error(w, "only RUB is supported", http.StatusConflict)
+		return
+	}
+	if err != nil {
+		upstreamError(w, err)
+		return
+	}
+	switch p.Status {
+	case "pending", "waiting_for_capture":
+		err = a.trackOriginal(r.Context(), id)
+	case "canceled", "succeeded":
+		err = applyEvent(r.Context(), a.db, p, amount)
+	default:
+		upstreamError(w, errors.New("unrecognized payment status"))
+		return
+	}
+	if err != nil {
+		storageError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (a recoveryAPI) internal(next http.HandlerFunc) http.HandlerFunc {

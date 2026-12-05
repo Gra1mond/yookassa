@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -16,6 +17,15 @@ import (
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	minutes := 15
+	if configured := os.Getenv("CORE_PENDING_REMINDER_MINUTES"); configured != "" {
+		value, err := strconv.Atoi(configured)
+		if err != nil || value < 1 || value > 1440 {
+			log.Fatal("CORE_PENDING_REMINDER_MINUTES must be between 1 and 1440")
+		}
+		minutes = value
+	}
 
 	db, err := pgxpool.New(ctx, os.Getenv("DATABASE_URL"))
 	if err != nil {
@@ -31,7 +41,8 @@ func main() {
 			shopID:  os.Getenv("YOOKASSA_SHOP_ID"),
 			key:     os.Getenv("YOOKASSA_SECRET_KEY"),
 		},
-		token: os.Getenv("CORE_INTERNAL_TOKEN"),
+		token:           os.Getenv("CORE_INTERNAL_TOKEN"),
+		reminderMinutes: minutes,
 	}
 	if len(os.Args) > 1 {
 		var commandErr error
@@ -56,7 +67,9 @@ func main() {
 
 		var schemaReady bool
 		err := db.QueryRow(check, `SELECT to_regclass('public.recovery_cases') IS NOT NULL
-			AND to_regclass('public.tracked_payments') IS NOT NULL`).Scan(&schemaReady)
+			AND EXISTS (SELECT 1 FROM information_schema.columns
+			WHERE table_schema = 'public' AND table_name = 'tracked_payments'
+			AND column_name = 'remind_after')`).Scan(&schemaReady)
 		if err != nil || !schemaReady {
 			http.Error(w, "database is not ready", http.StatusServiceUnavailable)
 			return

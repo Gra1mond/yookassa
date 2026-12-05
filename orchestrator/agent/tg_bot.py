@@ -121,7 +121,8 @@ async def on_start(message: Message, command: CommandObject) -> None:
     await message.answer(f"{policy.first_name(customer)}, здравствуйте! Это {COMPANY['signature']}. "
                          f"Сюда буду писать по вопросам оплаты «{customer['product']}».")
     case = store.open_case_for(customer["id"])
-    if case and case["kind"] != "request" and case["mode"] == "agent":
+    pending_go = case and case["reason"] == "abandoned" and engine.go_case_id(case)
+    if case and case["kind"] != "request" and case["mode"] == "agent" and not pending_go:
         text, buttons = await engine.first_message(case)
         await engine.deliver(case, text, buttons)
 

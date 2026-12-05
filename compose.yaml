@@ -22,8 +22,9 @@ services:
       PGUSER: recovery
       PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
     volumes:
-      - ./migrations/002_payment_polling.sql:/migration.sql:ro
-    command: ["psql", "-X", "-v", "ON_ERROR_STOP=1", "-f", "/migration.sql"]
+      - ./migrations/002_payment_polling.sql:/002_payment_polling.sql:ro
+      - ./migrations/003_pending_reminder.sql:/003_pending_reminder.sql:ro
+    command: ["psql", "-X", "-v", "ON_ERROR_STOP=1", "-f", "/002_payment_polling.sql", "-f", "/003_pending_reminder.sql"]
     depends_on:
       postgres:
         condition: service_healthy
@@ -37,6 +38,7 @@ services:
       PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
       PGSSLMODE: disable
       CORE_INTERNAL_TOKEN: ${CORE_INTERNAL_TOKEN:-}
+      CORE_PENDING_REMINDER_MINUTES: ${CORE_PENDING_REMINDER_MINUTES:-15}
       YOOKASSA_SHOP_ID: ${YOOKASSA_SHOP_ID:-}
       YOOKASSA_SECRET_KEY: ${YOOKASSA_SECRET_KEY:-}
     depends_on:

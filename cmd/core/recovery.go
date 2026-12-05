@@ -13,7 +13,7 @@ var errLinkConflict = errors.New("payment cannot be linked to this case")
 type recoveryCase struct {
 	ID                string  `json:"id"`
 	OriginalPaymentID string  `json:"original_payment_id"`
-	Reason            string  `json:"cancellation_reason"`
+	Reason            *string `json:"cancellation_reason"`
 	Amount            int64   `json:"amount_minor"`
 	Remaining         int64   `json:"remaining_minor"`
 	Currency          string  `json:"currency"`
@@ -32,7 +32,8 @@ const activePayment = `SELECT rp.payment_id FROM recovery_payments rp
 const caseFields = `id::text, original_payment_id, cancellation_reason, amount_minor,
     remaining_minor, currency, status,
     CASE WHEN EXISTS (` + activePayment + `) THEN NULL ELSE next_action END,
-    (` + activePayment + `)`
+    CASE WHEN cancellation_reason IS NULL AND status = 'open' THEN original_payment_id
+        ELSE (` + activePayment + `) END`
 
 func scanCase(row pgx.Row) (recoveryCase, error) {
 	var c recoveryCase
@@ -76,6 +77,14 @@ func applyEvent(ctx context.Context, db *pgxpool.Pool, p payment, amount int64) 
 		if p.Status == "succeeded" {
 			return applyStoredSuccess(ctx, tx, p.ID)
 		}
+		if _, err := tx.Exec(ctx, `UPDATE recovery_cases
+			SET cancellation_reason = COALESCE(NULLIF($2, ''), 'unknown'),
+			    next_action = CASE WHEN $2 = 'insufficient_funds' THEN 'offer_payment_link' END,
+			    updated_at = now()
+			WHERE original_payment_id = $1 AND cancellation_reason IS NULL AND status = 'open'
+			AND amount_minor = $3 AND currency = $4`, p.ID, p.Cancellation.Reason, amount, p.Amount.Currency); err != nil {
+			return err
+		}
 		if p.Cancellation.Reason == "insufficient_funds" {
 			_, err := tx.Exec(ctx, `INSERT INTO recovery_cases
 				(original_payment_id, cancellation_reason, amount_minor, remaining_minor, currency, next_action)
@@ -108,12 +117,13 @@ func attachPayment(ctx context.Context, db *pgxpool.Pool, caseID int64, p paymen
 		if err != nil {
 			return err
 		}
-		if c.Status != "open" || c.Currency != p.Amount.Currency || c.Remaining != amount || p.Status == "canceled" {
+		if c.Status != "open" || c.Reason == nil || c.Currency != p.Amount.Currency || c.Remaining != amount || p.Status == "canceled" {
 			return errLinkConflict
 		}
 		tag, err := tx.Exec(ctx, `INSERT INTO recovery_payments (payment_id, case_id, amount_minor, currency)
 			SELECT $1, $2, $3, $4
 			WHERE NOT EXISTS (SELECT 1 FROM recovery_cases WHERE original_payment_id = $1)
+			AND NOT EXISTS (SELECT 1 FROM tracked_payments WHERE payment_id = $1 AND remind_after IS NOT NULL)
 			AND NOT EXISTS (
 				SELECT 1 FROM recovery_cases WHERE id = $2 AND EXISTS (`+activePayment+`)
 			)`, p.ID, caseID, amount, p.Amount.Currency)
@@ -145,8 +155,21 @@ func applyTerminalAttachment(ctx context.Context, tx pgx.Tx, p payment, amount i
 }
 
 func applyStoredSuccess(ctx context.Context, tx pgx.Tx, paymentID string) error {
+	p := payment{ID: paymentID, Status: "succeeded"}
+	tag, err := tx.Exec(ctx, `UPDATE recovery_cases c
+		SET remaining_minor = 0, status = 'paid', next_action = NULL, updated_at = now()
+		FROM payment_events e
+		WHERE c.original_payment_id = $1 AND c.cancellation_reason IS NULL AND c.status = 'open'
+		AND e.payment_id = $1 AND e.event_type = 'payment.succeeded'
+		AND e.amount_minor = c.amount_minor AND e.currency = c.currency`, paymentID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 0 {
+		return markEventApplied(ctx, tx, p)
+	}
 	var caseID int64
-	err := tx.QueryRow(ctx, `UPDATE recovery_payments rp SET credited_at = now()
+	err = tx.QueryRow(ctx, `UPDATE recovery_payments rp SET credited_at = now()
 		FROM payment_events e
 		WHERE rp.payment_id = $1 AND rp.credited_at IS NULL
 		AND e.payment_id = rp.payment_id AND e.event_type = 'payment.succeeded'
@@ -166,5 +189,5 @@ func applyStoredSuccess(ctx context.Context, tx pgx.Tx, paymentID string) error 
 		next_action = NULL, updated_at = now() WHERE id = $1`, caseID); err != nil {
 		return err
 	}
-	return markEventApplied(ctx, tx, payment{ID: paymentID, Status: "succeeded"})
+	return markEventApplied(ctx, tx, p)
 }
