@@ -203,6 +203,23 @@
     <!-- СООБЩЕНИЯ -->
     <section data-pane="messages" class="hidden">
       <div class="card">
+        <h2>Фразы и ответы для напоминаний</h2>
+        <p class="lead">Добавьте фразы покупателя по одной на строку. Предпросмотр использует сохранённые настройки и не создаёт задачу.</p>
+        <label class="f" for="smart-schedule">Примеры с точным временем</label>
+        <textarea id="smart-schedule" data-smart="schedule_examples" maxlength="1000"></textarea>
+        <label class="f" for="smart-clarify">Примеры, где нужно уточнить время</label>
+        <textarea id="smart-clarify" data-smart="clarify_examples" maxlength="1000"></textarea>
+        <label class="f" for="smart-confirmation">Подтверждение с подстановкой {when}</label>
+        <textarea id="smart-confirmation" data-smart="confirmation" maxlength="300"></textarea>
+        <label class="f" for="smart-question">Ответ, когда время нужно уточнить</label>
+        <textarea id="smart-question" data-smart="clarification" maxlength="300"></textarea>
+        <button class="btn small" onclick="saveSmartReminders()">Сохранить фразы и ответы</button>
+        <label class="f" for="smart-input">Сообщение для предпросмотра</label>
+        <input id="smart-input" type="text" maxlength="500" placeholder="Например, оплачу через два часа">
+        <button class="btn small ghost" onclick="previewSmartReminder(this)">Проверить ответ</button>
+        <p class="muted" id="smart-result" role="status"></p>
+      </div>
+      <div class="card">
         <h2>Шаблоны сообщений</h2>
         <p class="lead">Первое сообщение по причине отказа пишет код по шаблону — быстро и предсказуемо, без модели.
           Дальше разговор ведёт агент. Нажмите на подстановку, чтобы вставить её.</p>
@@ -286,6 +303,9 @@ function render() {
   document.getElementById('company').innerHTML = S.company_meta.map(([k, label]) =>
     `<label class="f">${esc(label)}</label><input type="text" data-company="${k}" value="${esc(S.company[k])}">`).join('');
   renderFields(); renderTemplates(); renderSummary();
+  document.querySelectorAll('[data-smart]').forEach(el => {
+    if (el !== document.activeElement) el.value = S.smart_reminders[el.dataset.smart];
+  });
 }
 
 function rulesCount() {
@@ -372,6 +392,25 @@ async function saveTemplates() {
 }
 async function resetTemplate(key) {
   try { S = await api('/api/templates', { reset: key }); render(); toast('Вернул шаблон по умолчанию'); } catch (e) {}
+}
+
+async function saveSmartReminders() {
+  const values = Object.fromEntries([...document.querySelectorAll('[data-smart]')].map(el => [el.dataset.smart, el.value]));
+  try { S = await api('/api/smart-reminders', values); render(); toast('Фразы и ответы сохранены'); } catch (e) {}
+}
+
+async function previewSmartReminder(button) {
+  const result = document.getElementById('smart-result');
+  button.disabled = true;
+  result.textContent = 'Проверяем…';
+  try {
+    const r = await api('/api/smart-reminders/preview', {text: document.getElementById('smart-input').value});
+    result.textContent = r.action + ' — ' + r.reply;
+  } catch (e) {
+    result.textContent = 'Не удалось проверить.';
+  } finally {
+    button.disabled = false;
+  }
 }
 
 // ---------- сводка ----------

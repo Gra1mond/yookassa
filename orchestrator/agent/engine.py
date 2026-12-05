@@ -1,7 +1,7 @@
 """Жизненный цикл случая. Всё, что двигает деньги или считает суммы и даты, — здесь, в коде.
 
 Кнопки покупателя и инструменты модели вызывают одни и те же действия, поэтому проверки одинаковы.
-Пока ядра на Go нет, этот модуль сам ищет отказы (опрос MCP) и ведёт планировщик.
+При подключённом ядре Go поставляет открытые случаи и подтверждает итоговую оплату.
 """
 import asyncio
 import json
@@ -9,10 +9,10 @@ import secrets
 from datetime import date, datetime, timedelta, timezone
 from typing import Protocol
 
-from . import overrides, policy, store
+from . import go_core, overrides, policy, reminders, store
 from . import yookassa as yk
 from .policy import Button
-from .settings import POLICY, TEMPLATES
+from .settings import GO_CORE_URL, POLICY, TEMPLATES
 
 
 class Channel(Protocol):
@@ -33,6 +33,7 @@ class Engine:
         overrides.apply()  # правки из чата и мини-приложения поверх config/company.yaml
         self.ch = channel
         self.lock = asyncio.Lock()
+        self.link_lock = asyncio.Lock()
         self.brain = None  # подключается в brain.attach(), чтобы не было циклического импорта
 
     # ================= доставка =================
@@ -63,6 +64,9 @@ class Engine:
 
     # ================= поиск отказов =================
     async def scan(self) -> None:
+        if GO_CORE_URL:
+            await self.sync_go_cases()
+            return
         since = _iso(datetime.now(timezone.utc) - timedelta(days=3)).replace("+00:00", "Z")
         for p in await yk.mcp_list_payments("canceled", since):
             if store.one("SELECT 1 AS x FROM seen WHERE payment_id=?", p["id"]):
@@ -109,12 +113,16 @@ class Engine:
     async def adopt(self, payment_id: str) -> dict | None:
         """Платёж, созданный сайтом магазина: покупателя берём из metadata.customer_id (магазин добавляет его
         при создании платежа). MCP metadata не отдаёт, поэтому — API."""
+        miss = store.kv_get(f"adopt_miss:{payment_id}")
+        if miss and (store.now() - datetime.fromisoformat(miss)).total_seconds() < 600:
+            return None  # недавно уже искали — не дёргаем API на каждом опросе
         try:
             full = await yk.api_get_payment(payment_id)
         except yk.YooKassaError:
             return None
         customer_id = str((full.get("metadata") or {}).get("customer_id") or "")
         if not customer_id or not store.customer(customer_id):
+            store.kv_set(f"adopt_miss:{payment_id}", store.ts())
             return None
         method = full.get("payment_method") or {}
         autopay = not full.get("confirmation")  # автосписание по сохранённой карте идёт без участия покупателя
@@ -126,6 +134,80 @@ class Engine:
         store.log_decision(0, "code", "adopt_payment", {"payment_id": payment_id, "customer_id": customer_id},
                            "платёж магазина связан с покупателем по metadata", True)
         return store.one("SELECT * FROM payments WHERE payment_id=?", payment_id)
+
+    async def sync_go_cases(self) -> None:
+        for order in store.all_("SELECT payment_id FROM payments WHERE purpose='order' AND status='pending' "
+                                "AND NOT EXISTS (SELECT 1 FROM kv WHERE k='go_registered:' || payment_id)"):
+            try:
+                await self.register_go_order(order["payment_id"])
+            except yk.YooKassaError as exc:
+                store.log_call("go", "register_original", None, False, str(exc))
+
+        active = set()
+        for remote in await go_core.open_cases():
+            active.add(remote["id"])
+            original = remote["original_payment_id"]
+            known = store.one("SELECT * FROM payments WHERE payment_id=?", original)
+            if not known and remote["currency"] == "RUB":
+                known = await self.adopt(original)  # платёж сайта магазина: покупатель из metadata.customer_id
+                if known:
+                    store.kv_set(f"go_registered:{original}", "1")  # ядро о нём уже знает
+            if not known or remote["currency"] != "RUB":
+                continue
+            store.run("INSERT OR IGNORE INTO go_cases VALUES(?,?)", original, remote["id"])
+            if not known["case_id"]:
+                known["amount"] = remote["amount_minor"] / 100
+                await self.open_case(original, known, reason=remote["cancellation_reason"] or "abandoned")
+            elif remote["cancellation_reason"]:
+                case = store.case(known["case_id"])
+                if case and case["reason"] == "abandoned":
+                    reason = remote["cancellation_reason"]
+                    store.update_case(case["id"], reason=reason, reason_group=policy.group_of(reason))
+                    store.run("UPDATE payments SET status='canceled' WHERE payment_id=?", original)
+                    store.run("UPDATE tasks SET status='canceled' WHERE case_id=? AND kind='pending_reminder' "
+                              "AND status='pending'", case["id"])
+
+        for case in store.all_("SELECT c.*, g.go_case_id FROM cases c JOIN go_cases g "
+                               "ON c.payment_id=g.original_payment_id WHERE c.status='open'"):
+            if case["go_case_id"] in active:
+                continue
+            remote = await go_core.get_case(case["go_case_id"])
+            if remote["status"] == "paid":
+                if case["reason"] == "abandoned":
+                    store.run("UPDATE payments SET status='succeeded' WHERE payment_id=?", case["payment_id"])
+                await self.on_paid(case, policy.remaining(case))
+            elif remote["status"] == "closed":
+                store.update_case(case["id"], status="closed", closed_at=store.ts())
+
+    async def register_go_order(self, payment_id: str) -> None:
+        await go_core.register_original(payment_id)
+        store.kv_set(f"go_registered:{payment_id}", "1")
+
+    async def bind_go_customer(self, go_case_id: str, customer_id: str) -> str:
+        async with self.lock:
+            customer = store.customer(customer_id)
+            if not customer or not customer["tg_chat_id"]:
+                return "Сначала привяжите Telegram тестового покупателя через /links."
+            remote = await go_core.get_case(go_case_id)
+            if remote["status"] != "open" or remote["currency"] != "RUB":
+                return "Нужен открытый кейс в RUB."
+            original = remote["original_payment_id"]
+            store.run("INSERT OR IGNORE INTO payments(payment_id,customer_id,kind,purpose,amount,description,status,created_at)"
+                      " VALUES(?,?,?,?,?,?,?,?)", original, customer_id, "checkout", "order",
+                      remote["amount_minor"] / 100, "Заказ из Go",
+                      "canceled" if remote["cancellation_reason"] else "pending", store.ts())
+            store.kv_set(f"go_registered:{original}", "1")
+            known = store.one("SELECT * FROM payments WHERE payment_id=?", original)
+            if known["customer_id"] != customer_id:
+                return "Исходный платёж уже связан с другим покупателем."
+            await self.sync_go_cases()
+            return f"Кейс Go #{go_case_id} связан с {customer_id}."
+
+    def go_case_id(self, case: dict) -> str | None:
+        if not GO_CORE_URL:
+            return None
+        row = store.one("SELECT go_case_id FROM go_cases WHERE original_payment_id=?", case["payment_id"])
+        return row["go_case_id"] if row else None
 
     async def enrich_reason(self, known: dict) -> None:
         store.run("UPDATE payments SET status='canceled' WHERE payment_id=?", known["payment_id"])
@@ -163,13 +245,24 @@ class Engine:
         await self.ch.to_manager(f"🆕 Случай #{case_id}: {customer['name']}, {policy.fmt_amount(case['amount'])} ₽, "
                                  f"{reason} — {policy.REASON_RU.get(reason, '')}", [], case_id)
 
+        if self.go_case_id(case) and customer["opted_out"]:
+            return
+        if self.go_case_id(case) and reason == "abandoned":
+            due = policy.quiet_end() if policy.is_quiet() else store.now()
+            store.run("INSERT INTO tasks(case_id,kind,due_at,created_at) VALUES(?,?,?,?)",
+                      case_id, "pending_reminder", _iso(due), store.ts())
+            return
+
         if group == "technical" and case["method_id"] and POLICY.get("silent_retry_technical"):
             if await self.autopay(case, "silent"):
                 return
             store.update_case(case_id, reason_group="unclear")
             case = store.case(case_id)
 
-        text, buttons = await self.first_message(case)
+        if self.go_case_id(case) and policy.is_quiet():
+            text, buttons = policy.first_message(case, customer)
+        else:
+            text, buttons = await self.first_message(case)
         if case["amount"] > float(POLICY["manager_threshold_rub"]):
             store.kv_set(f"draft:{case_id}", text)
             store.update_case(case_id, manager_touched=1)
@@ -184,6 +277,10 @@ class Engine:
 
     # ================= действия (кнопки и инструменты модели) =================
     async def make_link(self, case: dict, amount: float | None = None, purpose: str = "recovery_link") -> tuple[str, float]:
+        go_case_id = self.go_case_id(case)
+        if go_case_id:
+            async with self.link_lock:
+                return await self.make_go_link(case, go_case_id, amount)
         amount = round(amount if amount is not None else policy.remaining(case), 2)
         if amount <= 0:
             raise ValueError("Долг уже оплачен.")
@@ -200,8 +297,51 @@ class Engine:
                   description, "pending", case["id"], url, store.ts())
         return url, amount
 
+    async def make_go_link(self, case: dict, go_case_id: str, amount: float | None) -> tuple[str, float]:
+        remote = await go_core.get_case(go_case_id)
+        remaining = remote["remaining_minor"] / 100
+        if remote["status"] != "open" or remaining <= 0:
+            raise ValueError("Долг уже закрыт.")
+        if amount is not None and round(amount, 2) != remaining:
+            raise ValueError("В этом сценарии доступна оплата всего остатка.")
+        key = f"go_link_candidate:{go_case_id}"
+        candidate = store.kv_get(key)
+        active = remote["active_payment_id"]
+        if active:
+            row = store.one("SELECT url FROM payments WHERE payment_id=?", active)
+            saved = json.loads(candidate) if candidate else None
+            if saved and saved["id"] == active:
+                url = saved["confirmation_url"]
+                self.save_go_link(case, saved, remaining)
+                store.run("DELETE FROM kv WHERE k=?", key)
+            else:
+                url = row["url"] if row else (await yk.mcp_get_payment(active, case["id"])).get("confirmation_url")
+            if not url:
+                raise ValueError("У активной попытки пока нет ссылки.")
+            return url, remaining
+        if remote["next_action"] != "offer_payment_link":
+            raise ValueError("Go пока не разрешает создать новую ссылку.")
+
+        # Храним созданную ссылку до PUT, чтобы сетевой сбой не породил ещё один платёж.
+        if candidate:
+            p = json.loads(candidate)
+        else:
+            p = await yk.mcp_create_payment(remaining, f"Оплата заказа {case['payment_id'][:8]}", case["id"])
+            store.kv_set(key, json.dumps({"id": p["id"], "confirmation_url": p["confirmation_url"]}))
+        await go_core.attach(go_case_id, p["id"])
+        self.save_go_link(case, p, remaining)
+        store.run("DELETE FROM kv WHERE k=?", key)
+        return p["confirmation_url"], remaining
+
+    def save_go_link(self, case: dict, p: dict, amount: float) -> None:
+        store.run("INSERT OR IGNORE INTO payments(payment_id,customer_id,kind,purpose,amount,status,case_id,url,created_at)"
+                  " VALUES(?,?,?,?,?,?,?,?,?)", p["id"], case["customer_id"], "checkout", "recovery_link",
+                  amount, "pending", case["id"], p["confirmation_url"], store.ts())
+
     async def pay_link(self, case: dict) -> tuple[str, float]:
         """Ссылка на остаток долга: живую неоплаченную переиспользуем, иначе создаём через MCP."""
+        if self.go_case_id(case):
+            return await self.make_link(case)
         # Брошенная оплата на сайте: исходный платёж ещё pending (ЮKassa отменит его сама ~через час) и по
         # его ссылке можно заплатить. Новая ссылка рядом с живой = риск двойной оплаты, поэтому даём исходную.
         original = store.one("SELECT url, amount FROM payments WHERE payment_id=? AND purpose='order' AND status='pending'",
@@ -223,6 +363,8 @@ class Engine:
         return policy.first_message(case, customer, url)
 
     def schedule(self, case: dict, when: date) -> str:
+        if self.go_case_id(case):
+            return "ОТКАЗ: перенос для случая из Go пока не подключён."
         if not POLICY.get("allow_postpone", True):
             return "ОТКАЗ: правила магазина не разрешают переносить оплату."
         error = policy.check_postpone(case, when)
@@ -240,7 +382,41 @@ class Engine:
         store.update_case(case["id"], postpones=case["postpones"] + 1)
         return f"Готово: {when:%d.%m.%Y} в 10:00 {what} на {policy.fmt_amount(policy.remaining(case))} ₽."
 
+    async def schedule_reminder(self, case: dict, raw_time: str) -> str:
+        go_case_id = self.go_case_id(case)
+        customer = store.customer(case["customer_id"])
+        if not go_case_id or case["status"] != "open" or case["mode"] != "agent" or customer["opted_out"]:
+            raise ValueError("Для этого случая нельзя поставить напоминание.")
+        when = reminders.validate_time(raw_time, store.now())
+        remote = await go_core.get_case(go_case_id)
+        if remote["status"] != "open" or not (remote["active_payment_id"] or remote["next_action"] == "offer_payment_link"):
+            raise ValueError("Сейчас для этого заказа нет доступной оплаты.")
+        confirmation = reminders.settings()["confirmation"].format(when=reminders.format_when(when))
+
+        # Повтор той же договорённости не тратит лимит. Новое время заменяет прежнее.
+        due = _iso(when)
+        db = store.db()
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            current = store.one("SELECT due_at FROM tasks WHERE case_id=? AND kind='agreed_reminder' "
+                                "AND status='pending'", case["id"])
+            if not current or current["due_at"] != due:
+                if store.case(case["id"])["postpones"] >= int(POLICY["max_postpones"]):
+                    raise ValueError("Для этого заказа исчерпан лимит переносов.")
+                store.run("UPDATE tasks SET status='canceled' WHERE case_id=? AND status='pending' "
+                          "AND kind IN ('reminder','pending_reminder','agreed_reminder')", case["id"])
+                store.run("INSERT INTO tasks(case_id,kind,due_at,created_at) VALUES(?,?,?,?)",
+                          case["id"], "agreed_reminder", due, store.ts())
+                store.run("UPDATE cases SET postpones=postpones+1, updated_at=? WHERE id=?", store.ts(), case["id"])
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        return confirmation
+
     async def split(self, case: dict, second_date: date) -> tuple[str, str | None]:
+        if self.go_case_id(case):
+            return "ОТКАЗ: для случая из Go пока доступна полная оплата.", None
         if not POLICY.get("allow_split"):
             return "ОТКАЗ: магазин не разрешает оплату частями. Это может решить только менеджер.", None
         error = policy.check_postpone(case, second_date)
@@ -260,7 +436,8 @@ class Engine:
         customer = store.customer(case["customer_id"])
         store.run("UPDATE customers SET opted_out=1, method_id=NULL WHERE id=?", customer["id"])
         store.kv_set(f"opted_out_at:{customer['id']}", store.ts())
-        store.run("UPDATE tasks SET status='canceled' WHERE status='pending' AND kind IN ('retry','reminder') AND case_id IN "
+        store.run("UPDATE tasks SET status='canceled' WHERE status='pending' AND kind IN "
+                  "('retry','reminder','pending_reminder','agreed_reminder') AND case_id IN "
                   "(SELECT id FROM cases WHERE customer_id=?)", customer["id"])
         store.run("UPDATE cases SET method_id=NULL WHERE customer_id=?", customer["id"])
         await self.ch.to_manager(f"⛔ {customer['name']} отключил автосписания (376-ФЗ). Сохранённая карта больше не используется.",
@@ -470,11 +647,63 @@ class Engine:
             except yk.YooKassaError as e:  # сбой сети до ЮKassa не должен останавливать планировщик
                 store.log_call("tick", "scan", None, False, str(e))
             for task in store.all_("SELECT * FROM tasks WHERE status='pending' AND due_at<=? ORDER BY due_at", store.ts()):
-                store.run("UPDATE tasks SET status='done' WHERE id=?", task["id"])
                 case = store.case(task["case_id"])
+                if task["kind"] in ("pending_reminder", "agreed_reminder") and case and case["status"] == "open":
+                    try:
+                        if task["kind"] == "agreed_reminder":
+                            await self.send_agreed_reminder(task, case)
+                        else:
+                            await self.send_pending_reminder(task, case)
+                    except (yk.YooKassaError, ValueError) as exc:
+                        store.log_call("go", task["kind"], case["id"], False, str(exc))
+                    continue
+                store.run("UPDATE tasks SET status='done' WHERE id=?", task["id"])
                 if not case or case["status"] != "open":
                     continue
                 await self.run_task(task, case)
+
+    async def send_agreed_reminder(self, task: dict, case: dict) -> None:
+        customer = store.customer(case["customer_id"])
+        if customer["opted_out"] or case["mode"] != "agent" or not customer["tg_chat_id"] or policy.is_quiet():
+            store.run("UPDATE tasks SET status='canceled' WHERE id=?", task["id"])
+            return
+        remote = await go_core.get_case(self.go_case_id(case))
+        active = remote["active_payment_id"]
+        if remote["status"] != "open" or not (active or remote["next_action"] == "offer_payment_link"):
+            store.run("UPDATE tasks SET status='canceled' WHERE id=?", task["id"])
+            return
+        if active and (await yk.mcp_get_payment(active, case["id"]))["status"] != "pending":
+            return
+        url, amount = await self.pay_link(case)
+        store.run("UPDATE tasks SET status='done' WHERE id=?", task["id"])
+        await self.deliver(case, policy.render("reminder", case, customer, amount=amount),
+                           [Button(f"Оплатить {policy.fmt_amount(amount)} ₽", url=url)])
+
+    async def send_pending_reminder(self, task: dict, case: dict) -> None:
+        customer = store.customer(case["customer_id"])
+        remote = await go_core.get_case(self.go_case_id(case))
+        if customer["opted_out"] or case["mode"] != "agent" or remote["status"] != "open" or remote["next_action"] != "remind_existing_link":
+            store.run("UPDATE tasks SET status='canceled' WHERE id=?", task["id"])
+            return
+        if policy.is_quiet() or not customer["tg_chat_id"]:
+            due = policy.quiet_end() if policy.is_quiet() else store.now() + timedelta(minutes=1)
+            store.run("UPDATE tasks SET due_at=? WHERE id=?", _iso(due), task["id"])
+            return
+        live = await yk.mcp_get_payment(remote["original_payment_id"], case["id"])
+        if live["status"] != "pending":
+            return
+        original = store.one("SELECT url FROM payments WHERE payment_id=?", remote["original_payment_id"])
+        url = (original["url"] if original else None) or live.get("confirmation_url")
+        if not url:
+            return
+        text, buttons = policy.first_message(case, customer, url)
+        store.run("UPDATE tasks SET status='done' WHERE id=?", task["id"])
+        if case["amount"] > float(POLICY["manager_threshold_rub"]):
+            store.kv_set(f"draft:{case['id']}", text)
+            store.update_case(case["id"], manager_touched=1)
+            await self.ch.to_manager(text, [Button("Отправить", f"m:send:{case['id']}")], case["id"])
+        else:
+            await self.deliver(case, text, buttons)
 
     async def run_task(self, task: dict, case: dict) -> None:
         customer = store.customer(case["customer_id"])

@@ -18,6 +18,8 @@ CREATE TABLE IF NOT EXISTS payments(
   payment_id TEXT PRIMARY KEY, customer_id TEXT, kind TEXT, purpose TEXT, amount REAL, description TEXT,
   status TEXT, method_id TEXT, case_id INTEGER, url TEXT, created_at TEXT);
 CREATE TABLE IF NOT EXISTS seen(payment_id TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS go_cases(
+  original_payment_id TEXT PRIMARY KEY, go_case_id TEXT NOT NULL UNIQUE);
 CREATE TABLE IF NOT EXISTS cases(
   id INTEGER PRIMARY KEY AUTOINCREMENT, customer_id TEXT, payment_id TEXT UNIQUE, kind TEXT,
   amount REAL, paid REAL DEFAULT 0, description TEXT, product TEXT,

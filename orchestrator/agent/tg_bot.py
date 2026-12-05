@@ -20,6 +20,7 @@ from . import overrides, policy, report, store, webapp
 from .brain import Brain
 from .engine import Engine
 from .settings import COMPANY, MANAGER_CODE, POLICY, TG_TOKEN, env
+from .yookassa import YooKassaError
 
 log = logging.getLogger("bot")
 TICK_SECONDS = int(env("TICK_SECONDS", "10"))
@@ -68,6 +69,7 @@ MANAGER_HELP = """Вы менеджер. Сюда приходят карточ�
 /sim fake:card_expired boris — отказ без ЮKassa (для причин, которые тестом не получить)
 /time +3d — перемотать время магазина (+2h, +30m)
 /cases — открытые случаи · /stats — метрики · /calls — карта вызовов MCP/API
+/bind_case 4 anna — связать кейс Go с привязанным тестовым покупателем
 
 ⚙️ /admin — мини-приложение: правила, ограничения, шаблоны, сводка
 
@@ -119,7 +121,8 @@ async def on_start(message: Message, command: CommandObject) -> None:
     await message.answer(f"{policy.first_name(customer)}, здравствуйте! Это {COMPANY['signature']}. "
                          f"Сюда буду писать по вопросам оплаты «{customer['product']}».")
     case = store.open_case_for(customer["id"])
-    if case and case["kind"] != "request" and case["mode"] == "agent":
+    pending_go = case and case["reason"] == "abandoned" and engine.go_case_id(case)
+    if case and case["kind"] != "request" and case["mode"] == "agent" and not pending_go:
         text, buttons = await engine.first_message(case)
         await engine.deliver(case, text, buttons)
 
@@ -156,6 +159,20 @@ async def on_sim(message: Message, command: CommandObject) -> None:
         return
     await message.answer(await engine.simulate(parts[0], parts[1]))
     await engine.tick()
+
+
+@dp.message(Command("bind_case"), is_manager)
+async def on_bind_case(message: Message, command: CommandObject) -> None:
+    if not is_manager_user(message.from_user.id):
+        return
+    args = (command.args or "").split()
+    if len(args) != 2 or not re.fullmatch(r"[1-9][0-9]*", args[0]):
+        await message.answer("Формат: /bind_case 4 anna")
+        return
+    try:
+        await message.answer(await engine.bind_go_customer(*args))
+    except YooKassaError as exc:
+        await message.answer(str(exc))
 
 
 @dp.message(Command("time"), is_manager)
