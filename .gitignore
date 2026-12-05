@@ -1,0 +1,4 @@
+/codex.md
+/.env
+/.env.*
+!/.env.example
