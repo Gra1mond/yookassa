@@ -68,7 +68,7 @@ func TestRecoveryFlow(t *testing.T) {
 			defer upstream.Close()
 			mux := http.NewServeMux()
 			api := recoveryAPI{
-				db: db, token: "internal",
+				db: db, token: "internal", reminderMinutes: 15,
 				payments: paymentClient{baseURL: upstream.URL, client: upstream.Client(), shopID: "shop", key: "test_key"},
 			}
 			api.register(mux)
@@ -129,7 +129,7 @@ func TestRecoveryFlow(t *testing.T) {
 			if err := json.Unmarshal(rec.Body.Bytes(), &cases); err != nil {
 				t.Fatal(err)
 			}
-			if len(cases) != 1 || cases[0].Reason != "insufficient_funds" || cases[0].Remaining != 12050 {
+			if len(cases) != 1 || cases[0].Reason == nil || *cases[0].Reason != "insufficient_funds" || cases[0].Remaining != 12050 {
 				t.Fatalf("unexpected open cases: %+v", cases)
 			}
 			path := "/internal/cases/" + cases[0].ID

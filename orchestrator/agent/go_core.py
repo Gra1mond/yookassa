@@ -10,7 +10,7 @@ async def request(method: str, path: str):
         raise yk.YooKassaError("Настройте GO_CORE_URL и CORE_INTERNAL_TOKEN.")
     try:
         async with httpx.AsyncClient(timeout=12) as client:
-            response = await client.request(method, GO_CORE_URL.rstrip("/") + "/internal/cases" + path,
+            response = await client.request(method, GO_CORE_URL.rstrip("/") + "/internal" + path,
                                             headers={"Authorization": f"Bearer {CORE_INTERNAL_TOKEN}"})
         response.raise_for_status()
         return None if response.status_code == 204 else response.json()
@@ -21,12 +21,16 @@ async def request(method: str, path: str):
 
 
 async def open_cases() -> list[dict]:
-    return await request("GET", "?status=open")
+    return await request("GET", "/cases?status=open")
 
 
 async def get_case(case_id: str) -> dict:
-    return await request("GET", f"/{case_id}")
+    return await request("GET", f"/cases/{case_id}")
 
 
 async def attach(case_id: str, payment_id: str) -> None:
-    await request("PUT", f"/{case_id}/payments/{payment_id}")
+    await request("PUT", f"/cases/{case_id}/payments/{payment_id}")
+
+
+async def register_original(payment_id: str) -> None:
+    await request("PUT", f"/original-payments/{payment_id}")
