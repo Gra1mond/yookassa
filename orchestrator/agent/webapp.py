@@ -73,6 +73,15 @@ def _is_manager(user_id: int) -> bool:
 
 
 @web.middleware
+async def compress(request: web.Request, handler):
+    """gzip: бесплатные туннели режут скорость, а страница и состояние сжимаются в 3–4 раза."""
+    resp = await handler(request)
+    if isinstance(resp, web.Response) and not isinstance(resp, web.FileResponse) and "gzip" in request.headers.get("Accept-Encoding", ""):
+        resp.enable_compression()
+    return resp
+
+
+@web.middleware
 async def auth(request: web.Request, handler):
     if not request.path.startswith("/api/"):
         return await handler(request)
@@ -222,10 +231,11 @@ class AdminApp:
         return web.json_response(self.state())
 
     async def index(self, request):
-        return web.FileResponse(STATIC / "admin.html", headers={"Cache-Control": "no-store"})
+        return web.Response(body=(STATIC / "admin.html").read_bytes(), content_type="text/html", charset="utf-8",
+                            headers={"Cache-Control": "no-store"})
 
     def app(self) -> web.Application:
-        app = web.Application(middlewares=[auth])
+        app = web.Application(middlewares=[compress, auth])
         app.router.add_get("/", self.index)
         app.router.add_get("/admin", self.index)
         app.router.add_get("/api/state", self.get_state)
