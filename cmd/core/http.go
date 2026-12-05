@@ -26,6 +26,7 @@ func (a recoveryAPI) register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /internal/cases", a.internal(a.listCases))
 	mux.HandleFunc("GET /internal/cases/{case_id}", a.internal(a.getCase))
 	mux.HandleFunc("PUT /internal/cases/{case_id}/payments/{payment_id}", a.internal(a.linkPayment))
+	mux.HandleFunc("DELETE /internal/cases/{case_id}/payments/{payment_id}", a.internal(a.unlinkPayment))
 	mux.HandleFunc("PUT /internal/original-payments/{payment_id}", a.internal(a.registerOriginal))
 }
 
@@ -224,4 +225,28 @@ func storageError(w http.ResponseWriter, err error) {
 func upstreamError(w http.ResponseWriter, err error) {
 	log.Print("verify payment: ", err)
 	http.Error(w, "payment verification unavailable", http.StatusServiceUnavailable)
+}
+
+// unlinkPayment снимает неоплаченную попытку с кейса. Статус сверяется по API ЮKassa: оплаченную снять нельзя.
+func (a recoveryAPI) unlinkPayment(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("case_id"), 10, 64)
+	paymentID := r.PathValue("payment_id")
+	if err != nil || id <= 0 || !paymentIDPattern.MatchString(paymentID) {
+		http.Error(w, "invalid case or payment ID", http.StatusBadRequest)
+		return
+	}
+	p, err := a.payments.get(r.Context(), paymentID)
+	if err != nil {
+		upstreamError(w, err)
+		return
+	}
+	if err := detachPayment(r.Context(), a.db, id, p); err != nil {
+		if errors.Is(err, errNotDetachable) {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+		storageError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }

@@ -24,7 +24,8 @@ services:
     volumes:
       - ./migrations/002_payment_polling.sql:/002_payment_polling.sql:ro
       - ./migrations/003_pending_reminder.sql:/003_pending_reminder.sql:ro
-    command: ["psql", "-X", "-v", "ON_ERROR_STOP=1", "-f", "/002_payment_polling.sql", "-f", "/003_pending_reminder.sql"]
+      - ./migrations/004_split_payments.sql:/004_split_payments.sql:ro
+    command: ["psql", "-X", "-v", "ON_ERROR_STOP=1", "-f", "/002_payment_polling.sql", "-f", "/003_pending_reminder.sql", "-f", "/004_split_payments.sql"]
     depends_on:
       postgres:
         condition: service_healthy
