@@ -10,7 +10,7 @@ import re
 import time
 from datetime import date
 
-from . import policy, store
+from . import policy, reminders, store
 from .llm import LLMError, make_llm
 from .settings import COMPANY, LLM_CFG, POLICY, ROOT, TEMPLATES
 
@@ -29,7 +29,15 @@ def with_reply(props: dict | None = None) -> dict:
 
 # Действия, после которых второй вызов модели не нужен, если код их принял
 ACTIONS = {"create_payment_link", "schedule_payment", "split_payment", "stop_autopayments", "request_refund",
-           "handoff_to_manager"}
+           "handoff_to_manager", "schedule_reminder", "ask_reminder_time"}
+
+REMINDER_TOOLS = [
+    {"name": "schedule_reminder", "description": "Поставить напоминание об оплате на согласованное время.",
+     "schema": {"type": "object", "properties": {"when": {"type": "string",
+                 "description": "Точное время в часовом поясе магазина, ISO YYYY-MM-DDTHH:MM"}},
+                "required": ["when"], "additionalProperties": False}},
+    {"name": "ask_reminder_time", "description": "Уточнить день и время напоминания.", "schema": EMPTY},
+]
 
 TOOLS = [
     {"name": "create_payment_link",
@@ -187,8 +195,15 @@ class Brain:
         if self.llm is None:
             await self.engine.handoff(case, "модель не подключена", f"Событие: {event}", "")
             return TEMPLATES["handoff"], []
-        session = self.llm.session(system_prompt(), self.context(case) + f"\n\n<событие>\n{event}\n</событие>",
-                                   active_tools())
+        prompt, tools = system_prompt(), active_tools()
+        if self.engine.go_case_id(case):
+            tools = [tool for tool in tools if tool["name"] not in ("schedule_payment", "split_payment")]
+            if POLICY.get("allow_postpone", True):
+                prompt += "\n\n" + reminders.prompt()
+                tools += REMINDER_TOOLS
+            else:
+                prompt += "\nДля кейса Go недоступны перенос, напоминание по договорённости и автосписание."
+        session = self.llm.session(prompt, self.context(case) + f"\n\n<событие>\n{event}\n</событие>", tools)
         buttons: list[policy.Button] = []
         text = ""
         accepted: list[str] = []  # reply принятых кодом действий за всё событие
@@ -207,7 +222,10 @@ class Brain:
                 for call in reply.calls:
                     out, is_error = await self.run_tool(store.case(case["id"]), call.name, call.args, buttons)
                     results.append((call.id, out, is_error))
-                    replies.append((call.args.get("reply") or "").strip())
+                    if call.name in ("schedule_reminder", "ask_reminder_time") and not is_error:
+                        replies.append(out)
+                    else:
+                        replies.append((call.args.get("reply") or "").strip())
                     if call.name in ACTIONS and not is_error and replies[-1]:
                         accepted.append(replies[-1])
                 done = all(c.name in ACTIONS for c in reply.calls) and not any(e for _, _, e in results)
@@ -227,7 +245,13 @@ class Brain:
     async def run_tool(self, case: dict, name: str, args: dict, buttons: list) -> tuple[str, bool]:
         eng = self.engine
         try:
-            if name == "create_payment_link":
+            if name == "schedule_reminder":
+                out = await eng.schedule_reminder(case, args.get("when"))
+            elif name == "ask_reminder_time":
+                if not eng.go_case_id(case) or not POLICY.get("allow_postpone", True):
+                    raise ValueError("Согласование напоминаний недоступно.")
+                out = reminders.settings()["clarification"]
+            elif name == "create_payment_link":
                 url, amount = await eng.pay_link(case)
                 buttons.append(policy.Button(f"Оплатить {policy.fmt_amount(amount)} ₽", url=url))
                 out = f"Ссылка на {policy.fmt_amount(amount)} ₽ создана, кнопка будет под сообщением."
@@ -254,6 +278,28 @@ class Brain:
             out, ok = f"ОШИБКА: {e}", False
         store.log_decision(case["id"], "agent", name, args, out, ok)
         return out, not ok
+
+    async def preview_reminder(self, text: str) -> dict:
+        if self.llm is None:
+            raise ValueError("Модель не подключена.")
+        now = store.now()
+        session = self.llm.session(
+            "Это предпросмотр. Выбери инструмент для напоминания или ответь, что оно не требуется.\n\n" +
+            reminders.prompt(),
+            f"Текущее время магазина: {now:%Y-%m-%dT%H:%M}\nСообщение покупателя: {text}", REMINDER_TOOLS,
+        )
+        result = await session.step()
+        for call in result.calls:
+            if call.name == "ask_reminder_time":
+                return {"action": "Уточнить время", "reply": reminders.settings()["clarification"]}
+            if call.name == "schedule_reminder":
+                try:
+                    when = reminders.validate_time(call.args.get("when"), now)
+                except ValueError as exc:
+                    return {"action": "Уточнить время", "reply": str(exc)}
+                return {"action": "Запланировать напоминание",
+                        "reply": reminders.settings()["confirmation"].format(when=reminders.format_when(when))}
+        return {"action": "Без напоминания", "reply": "По этой фразе задача не создаётся."}
 
     async def summarize(self, case: dict) -> str:
         history = "\n".join(f"{ROLE_RU.get(m['role'], m['role'])}: {m['text']}" for m in store.messages(case["id"])[-20:])
