@@ -70,6 +70,9 @@ func applyEvent(ctx context.Context, db *pgxpool.Pool, p payment, amount int64) 
 		if err := recordEvent(ctx, tx, p, amount); err != nil {
 			return err
 		}
+		if _, err := tx.Exec(ctx, `DELETE FROM tracked_payments WHERE payment_id = $1`, p.ID); err != nil {
+			return err
+		}
 		if p.Status == "succeeded" {
 			return applyStoredSuccess(ctx, tx, p.ID)
 		}
@@ -129,9 +132,14 @@ func applyTerminalAttachment(ctx context.Context, tx pgx.Tx, p payment, amount i
 		if err := recordEvent(ctx, tx, p, amount); err != nil {
 			return err
 		}
+		if _, err := tx.Exec(ctx, `DELETE FROM tracked_payments WHERE payment_id = $1`, p.ID); err != nil {
+			return err
+		}
 		if p.Status == "canceled" {
 			return markEventApplied(ctx, tx, p)
 		}
+	} else if _, err := tx.Exec(ctx, registerForPolling, p.ID); err != nil {
+		return err
 	}
 	return applyStoredSuccess(ctx, tx, p.ID)
 }

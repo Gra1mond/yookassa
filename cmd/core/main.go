@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log"
 	"net/http"
 	"os"
@@ -32,6 +33,19 @@ func main() {
 		},
 		token: os.Getenv("CORE_INTERNAL_TOKEN"),
 	}
+	if len(os.Args) > 1 {
+		var commandErr error
+		if len(os.Args) == 2 && os.Args[1] == "simulate" {
+			commandErr = api.simulate(ctx, os.Stdout)
+		} else {
+			commandErr = errors.New("usage: core [simulate]")
+		}
+		db.Close()
+		if commandErr != nil {
+			log.Fatal(commandErr)
+		}
+		return
+	}
 	api.register(mux)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
@@ -41,7 +55,8 @@ func main() {
 		defer cancel()
 
 		var schemaReady bool
-		err := db.QueryRow(check, "SELECT to_regclass('public.recovery_cases') IS NOT NULL").Scan(&schemaReady)
+		err := db.QueryRow(check, `SELECT to_regclass('public.recovery_cases') IS NOT NULL
+			AND to_regclass('public.tracked_payments') IS NOT NULL`).Scan(&schemaReady)
 		if err != nil || !schemaReady {
 			http.Error(w, "database is not ready", http.StatusServiceUnavailable)
 			return
@@ -62,6 +77,11 @@ func main() {
 		IdleTimeout:       60 * time.Second,
 	}
 	serverErr := make(chan error, 1)
+	pollDone := make(chan struct{})
+	go func() {
+		defer close(pollDone)
+		api.runPoller(ctx)
+	}()
 	go func() {
 		log.Print("Go core listening on ", addr)
 		serverErr <- server.ListenAndServe()
@@ -78,6 +98,8 @@ func main() {
 		}
 	}
 
+	stop()
+	<-pollDone
 	db.Close()
 	if err != nil {
 		log.Fatal("Go core stopped with an error: ", err)
