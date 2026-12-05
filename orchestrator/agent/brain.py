@@ -103,18 +103,30 @@ def core_text() -> str:
     return CORE_TEMPLATE.format(signature=COMPANY["signature"], name=COMPANY["name"])
 
 
-def limits_text() -> str:
-    """Лимиты из переключателей магазина — их же проверяет код."""
+def limits_text(go_mode: bool = False) -> str:
+    """Лимиты из переключателей магазина — их же проверяет код. В случае из ядра Go описываем только то,
+    что ядро уже поддерживает, чтобы модель не обещала на словах действие, которого у неё нет."""
     lines = ["Лимиты магазина (их проверяет система):"]
-    if POLICY.get("allow_postpone", True):
+    if go_mode:
+        if POLICY.get("allow_postpone", True):
+            lines.append(f"- оплатить позже: только напоминание со ссылкой в согласованное время (schedule_reminder), "
+                         f"не позже {POLICY['max_postpone_days']} дней от сегодня; автосписаний в этом сценарии нет — "
+                         f"не обещай списать деньги самостоятельно;")
+        else:
+            lines.append("- переносить оплату и договариваться о напоминании нельзя — не предлагай; если покупатель "
+                         "настаивает, передай менеджеру;")
+        lines.append("- в этом сценарии доступна только оплата всей суммы: частями не предлагай, просьбу о частях "
+                     "передай менеджеру;")
+    elif POLICY.get("allow_postpone", True):
         lines.append(f"- перенос оплаты: не позже {POLICY['max_postpone_days']} дней от сегодня, "
                      f"не больше {POLICY['max_postpones']} раз — schedule_payment;")
     else:
         lines.append("- переносить оплату нельзя — не предлагай перенос; если покупатель настаивает, передай менеджеру;")
-    if POLICY.get("allow_split"):
-        lines.append(f"- оплата частями: до {POLICY.get('split_parts', 2)} частей — split_payment;")
-    else:
-        lines.append("- оплата частями запрещена — не предлагай её;")
+    if not go_mode:
+        if POLICY.get("allow_split"):
+            lines.append(f"- оплата частями: до {POLICY.get('split_parts', 2)} частей — split_payment;")
+        else:
+            lines.append("- оплата частями запрещена — не предлагай её;")
     if POLICY.get("allow_refund_requests", True):
         lines.append("- возврат: найди платёж (find_customer_payments) и оформи заявку (request_refund), "
                      "деньги переведёт менеджер после подтверждения;")
@@ -128,8 +140,8 @@ def business_rules() -> str:
     return store.kv_get("business_rules") or DEFAULT_RULES_PATH.read_text(encoding="utf-8").strip()
 
 
-def system_prompt() -> str:
-    return f"{core_text()}\n\n{limits_text()}\n\nПравила магазина (их задал магазин):\n{business_rules()}"
+def system_prompt(go_mode: bool = False) -> str:
+    return f"{core_text()}\n\n{limits_text(go_mode)}\n\nПравила магазина (их задал магазин):\n{business_rules()}"
 
 
 def active_tools() -> list[dict]:
@@ -160,6 +172,7 @@ class Brain:
     # ---------- контекст ----------
     def context(self, case: dict) -> str:
         c = store.customer(case["customer_id"])
+        go_mode = bool(self.engine.go_case_id(case))
         now = store.now()
         tasks = store.all_("SELECT kind, due_at, amount FROM tasks WHERE case_id=? AND status='pending'", case["id"])
         acts = store.all_("SELECT actor, tool, result FROM decisions WHERE case_id=? ORDER BY id DESC LIMIT 8", case["id"])
@@ -174,11 +187,18 @@ class Brain:
                 f"осталось {policy.fmt_amount(policy.remaining(case))} ₽",
                 f"Причина отказа: {case['reason']} — {policy.REASON_RU.get(case['reason'] or '', 'неизвестно')}",
                 f"Переносов использовано: {case['postpones']} из {POLICY['max_postpones']}; "
-                f"крайняя дата переноса: {policy.postpone_limit(case):%d.%m.%Y}",
-                f"Оплата частями: {'разрешена, ' + str(POLICY.get('split_parts', 2)) + ' части' if POLICY.get('allow_split') else 'запрещена'}",
+                f"крайняя дата: {policy.postpone_limit(case):%d.%m.%Y}",
             ]
-        card.append(f"Сохранённая карта для автосписаний: {'есть' if case.get('method_id') else 'нет'}; "
-                    f"автосписания {'отключены покупателем' if c['opted_out'] else 'включены'}")
+            if go_mode:
+                card.append("Доступно в этом сценарии: ссылка на оплату всей суммы и напоминание в согласованное время; "
+                            "оплаты частями и автосписания нет")
+            else:
+                card.append(f"Оплата частями: {'разрешена, ' + str(POLICY.get('split_parts', 2)) + ' части' if POLICY.get('allow_split') else 'запрещена'}")
+        if go_mode:
+            card.append(f"Сообщения об оплате: {'покупатель отказался' if c['opted_out'] else 'можно'}")
+        else:
+            card.append(f"Сохранённая карта для автосписаний: {'есть' if case.get('method_id') else 'нет'}; "
+                        f"автосписания {'отключены покупателем' if c['opted_out'] else 'включены'}")
         if tasks:
             card.append("Запланировано: " + "; ".join(f"{t['kind']} {t['due_at'][:16]}" for t in tasks))
         if acts:
@@ -195,8 +215,9 @@ class Brain:
         if self.llm is None:
             await self.engine.handoff(case, "модель не подключена", f"Событие: {event}", "")
             return TEMPLATES["handoff"], []
-        prompt, tools = system_prompt(), active_tools()
-        if self.engine.go_case_id(case):
+        go_mode = bool(self.engine.go_case_id(case))
+        prompt, tools = system_prompt(go_mode), active_tools()
+        if go_mode:
             tools = [tool for tool in tools if tool["name"] not in ("schedule_payment", "split_payment")]
             if POLICY.get("allow_postpone", True):
                 prompt += "\n\n" + reminders.prompt()
