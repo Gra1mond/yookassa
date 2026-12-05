@@ -67,12 +67,22 @@ class Engine:
         for p in await yk.mcp_list_payments("canceled", since):
             if store.one("SELECT 1 AS x FROM seen WHERE payment_id=?", p["id"]):
                 continue
+            known = store.one("SELECT * FROM payments WHERE payment_id=?", p["id"]) or await self.adopt(p["id"])
             store.run("INSERT OR IGNORE INTO seen(payment_id) VALUES(?)", p["id"])
-            known = store.one("SELECT * FROM payments WHERE payment_id=?", p["id"])
-            if known and known["case_id"]:  # брошенная оплата отменилась (~через час) — теперь известна причина
+            if not known:  # платёж не нашего покупателя (нет metadata.customer_id) — не трогаем
+                continue
+            if known["case_id"]:  # брошенная оплата отменилась (~через час) — теперь известна причина
                 await self.enrich_reason(known)
-            elif known and known["purpose"] in ("subscription", "order"):
+            elif known["purpose"] in ("subscription", "order"):
                 await self.open_case(p["id"], known)
+
+        # оплаты на сайте магазина, которые ещё висят: запоминаем, чтобы через порог открыть «брошенную оплату»
+        for p in await yk.mcp_list_payments("pending", since):
+            if store.one("SELECT 1 AS x FROM seen WHERE payment_id=?", p["id"]) or \
+                    store.one("SELECT 1 AS x FROM payments WHERE payment_id=?", p["id"]):
+                continue
+            if not await self.adopt(p["id"]):
+                store.run("INSERT OR IGNORE INTO seen(payment_id) VALUES(?)", p["id"])
 
         # платёж на форме висит дольше порога — покупатель ушёл (причину ЮKassa наружу не отдаёт)
         threshold = store.now() - timedelta(minutes=int(POLICY["abandoned_after_min"]))
@@ -95,6 +105,27 @@ class Engine:
                 store.run("INSERT OR IGNORE INTO seen(payment_id) VALUES(?)", row["payment_id"])
             if live["status"] == "succeeded":
                 await self.on_paid(store.case(row["case_id"]), float(live["amount"]["value"]))
+
+    async def adopt(self, payment_id: str) -> dict | None:
+        """Платёж, созданный сайтом магазина: покупателя берём из metadata.customer_id (магазин добавляет его
+        при создании платежа). MCP metadata не отдаёт, поэтому — API."""
+        try:
+            full = await yk.api_get_payment(payment_id)
+        except yk.YooKassaError:
+            return None
+        customer_id = str((full.get("metadata") or {}).get("customer_id") or "")
+        if not customer_id or not store.customer(customer_id):
+            return None
+        method = full.get("payment_method") or {}
+        autopay = not full.get("confirmation")  # автосписание по сохранённой карте идёт без участия покупателя
+        store.run("INSERT OR IGNORE INTO payments(payment_id,customer_id,kind,purpose,amount,description,status,method_id,url,"
+                  "created_at) VALUES(?,?,?,?,?,?,?,?,?,?)", payment_id, customer_id, "autopay" if autopay else "checkout",
+                  "subscription" if autopay else "order", float(full["amount"]["value"]), full.get("description"),
+                  full["status"], method.get("id") if method.get("saved") else None,
+                  (full.get("confirmation") or {}).get("confirmation_url"), store.ts())
+        store.log_decision(0, "code", "adopt_payment", {"payment_id": payment_id, "customer_id": customer_id},
+                           "платёж магазина связан с покупателем по metadata", True)
+        return store.one("SELECT * FROM payments WHERE payment_id=?", payment_id)
 
     async def enrich_reason(self, known: dict) -> None:
         store.run("UPDATE payments SET status='canceled' WHERE payment_id=?", known["payment_id"])
