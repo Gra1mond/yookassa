@@ -1,0 +1,22 @@
+{
+  "id" : "32a5f618-000f-5001-a000-1bc04990a77a",
+  "status" : "pending",
+  "amount" : {
+    "value" : "10.00",
+    "currency" : "RUB"
+  },
+  "description" : "Заказ №1001, проверка магазина",
+  "recipient" : {
+    "account_id" : "1551463",
+    "gateway_id" : "2929429"
+  },
+  "created_at" : "2026-12-05T10:07:20.492Z",
+  "confirmation" : {
+    "type" : "redirect",
+    "confirmation_url" : "https://yoomoney.ru/checkout/payments/v2/contract?orderId=32a5f618-000f-5001-a000-1bc04990a77a"
+  },
+  "test" : true,
+  "paid" : false,
+  "refundable" : false,
+  "metadata" : { }
+}

@@ -1,0 +1,638 @@
+{
+  "jsonrpc" : "2.0",
+  "id" : 2,
+  "result" : {
+    "tools" : [ {
+      "name" : "create_payment",
+      "title" : "Создаёт платёж через систему yookassa и возвращает его идентификатор",
+      "description" : "Создаёт платёж через систему yookassa и возвращает его идентификатор",
+      "inputSchema" : {
+        "$schema" : "https://json-schema.org/draft/2020-12/schema",
+        "type" : "object",
+        "properties" : {
+          "amount" : {
+            "type" : "object",
+            "properties" : {
+              "currency" : {
+                "type" : "string"
+              },
+              "value" : {
+                "type" : "string",
+                "description" : "Сумма в выбранной валюте. Всегда дробное значение. Разделитель дробной части — точка, разделитель тысяч отсутствует. Количество знаков после точки зависит от выбранной валюты. Пример: ~`1000.00`.\n"
+              }
+            },
+            "required" : [ "currency", "value" ],
+            "description" : "Сумма платежа.\nУказывается с кодом валюты.\nДля этого параметра запрещено выдумывать значение. Если он не указан, запроси его у пользователя.\n"
+          },
+          "description" : {
+            "type" : "string",
+            "description" : "Описание транзакции (не более 128 символов), которое вы увидите в личном кабинете ЮKassa, а плательщик — при оплате.\n",
+            "maxLength" : 128
+          },
+          "gateway_id" : {
+            "type" : "string",
+            "description" : "Идентификатор субаккаунта. Используется для разделения потоков платежей в рамках одного аккаунта.\nОбязателен к передаче если для аккаунта настроено несколько субаккаунтов.\n",
+            "x-mcp-header" : "Gateway-Id"
+          }
+        },
+        "required" : [ "amount" ]
+      },
+      "outputSchema" : {
+        "$schema" : "https://json-schema.org/draft/2020-12/schema",
+        "type" : "object",
+        "properties" : {
+          "amount" : {
+            "type" : "object",
+            "properties" : {
+              "currency" : {
+                "type" : "string"
+              },
+              "value" : {
+                "type" : "string",
+                "description" : "Сумма в выбранной валюте. Всегда дробное значение. Разделитель дробной части — точка, разделитель тысяч отсутствует. Количество знаков после точки зависит от выбранной валюты. Пример: ~`1000.00`.\n"
+              }
+            },
+            "required" : [ "currency", "value" ],
+            "description" : "Сумма платежа.\n"
+          },
+          "confirmation_url" : {
+            "type" : "string",
+            "description" : "Ссылка на подтверждение платежа. Ее необходимо вернуть пользователю для продолжения процесса оплаты.\n"
+          },
+          "created_at" : {
+            "type" : "string",
+            "format" : "date-time",
+            "description" : "Время создания заказа. Указывается по [UTC](https://ru.wikipedia.org/wiki/Всемирное_координированное_время)\nи передается в формате [ISO 8601](https://en.wikipedia.org/wiki/ISO_8601).\nПример: ~`2017-11-03T11:52:31.827Z`\n"
+          },
+          "description" : {
+            "type" : "string",
+            "description" : "Описание транзакции, указанное при создании платежа.\n",
+            "maxLength" : 128
+          },
+          "id" : {
+            "type" : "string",
+            "description" : "Идентификатор платежа в ЮKassa.",
+            "minLength" : 36,
+            "maxLength" : 36
+          },
+          "payment_method" : {
+            "type" : "string"
+          },
+          "status" : {
+            "type" : "string"
+          }
+        },
+        "required" : [ "amount", "created_at", "id", "status" ]
+      }
+    }, {
+      "name" : "get_payment",
+      "title" : "Возвращает данные платежа по его идентификатору",
+      "description" : "Возвращает данные платежа по его идентификатору",
+      "inputSchema" : {
+        "$schema" : "https://json-schema.org/draft/2020-12/schema",
+        "type" : "object",
+        "properties" : {
+          "id" : {
+            "type" : "string",
+            "description" : "Идентификатор платежа.\nДля этого параметра запрещено выдумывать значение. Если он не указан, запроси его у пользователя.\n",
+            "minLength" : 36,
+            "maxLength" : 36
+          }
+        },
+        "required" : [ "id" ]
+      },
+      "outputSchema" : {
+        "$schema" : "https://json-schema.org/draft/2020-12/schema",
+        "type" : "object",
+        "properties" : {
+          "amount" : {
+            "type" : "object",
+            "properties" : {
+              "currency" : {
+                "type" : "string"
+              },
+              "value" : {
+                "type" : "string",
+                "description" : "Сумма в выбранной валюте. Всегда дробное значение. Разделитель дробной части — точка, разделитель тысяч отсутствует. Количество знаков после точки зависит от выбранной валюты. Пример: ~`1000.00`.\n"
+              }
+            },
+            "required" : [ "currency", "value" ],
+            "description" : "Сумма платежа.\n"
+          },
+          "confirmation_url" : {
+            "type" : "string",
+            "description" : "Ссылка на подтверждение платежа. Присутствует, если платеж ожидает подтверждения пользователем.\n"
+          },
+          "created_at" : {
+            "type" : "string",
+            "format" : "date-time",
+            "description" : "Время создания заказа. Указывается по [UTC](https://ru.wikipedia.org/wiki/Всемирное_координированное_время)\nи передается в формате [ISO 8601](https://en.wikipedia.org/wiki/ISO_8601).\nПример: ~`2017-11-03T11:52:31.827Z`\n"
+          },
+          "description" : {
+            "type" : "string",
+            "description" : "Описание транзакции, указанное при создании платежа.\n",
+            "maxLength" : 128
+          },
+          "id" : {
+            "type" : "string",
+            "description" : "Идентификатор платежа.\nДля этого параметра запрещено выдумывать значение. Если он не указан, запроси его у пользователя.\n",
+            "minLength" : 36,
+            "maxLength" : 36
+          },
+          "payment_method" : {
+            "type" : "string"
+          },
+          "status" : {
+            "type" : "string"
+          }
+        },
+        "required" : [ "amount", "created_at", "id", "status" ]
+      }
+    }, {
+      "name" : "get_payments",
+      "title" : "Возвращает список платежей",
+      "description" : "Возвращает список платежей",
+      "inputSchema" : {
+        "$schema" : "https://json-schema.org/draft/2020-12/schema",
+        "type" : "object",
+        "properties" : {
+          "created_at_gte" : {
+            "type" : "string",
+            "format" : "date-time",
+            "description" : "Фильтр по времени создания: время должно быть больше указанного значения или равно ему («с такого-то момента включительно»).\nУказывается в формате [ISO 8601](https://en.wikipedia.org/wiki/ISO_8601). Пример: ~`created_at.gte=2018-07-18T10:51:18.139Z`\n"
+          },
+          "created_at_lte" : {
+            "type" : "string",
+            "format" : "date-time",
+            "description" : "Фильтр по времени создания: время должно быть меньше указанного значения или равно ему («по такой-то момент включительно»).\nУказывается в формате [ISO 8601](https://en.wikipedia.org/wiki/ISO_8601). Пример: ~`created_at.lte=2018-07-18T10:51:18.139Z`\n"
+          },
+          "limit" : {
+            "type" : "integer",
+            "description" : "Размер выдачи результатов запроса — количество объектов, передаваемых в ответе.\nВозможные значения: от 1 до 100. Пример: ~`limit=50`\n<br/>Значение по умолчанию: ~`10`\n",
+            "minimum" : 1,
+            "maximum" : 100
+          },
+          "next_cursor" : {
+            "type" : "string",
+            "description" : "Указатель на следующий фрагмент списка. Обязательный параметр, если размер списка больше размера выдачи (`limit`) и конец выдачи не достигнут."
+          },
+          "payment_method" : {
+            "type" : "string",
+            "description" : "Фильтр по способу оплаты.\nВозможные значения:\n- bank_card - банковская карта\n- cash - наличными в терминале\n- alfabank - оплата с подтверждением в приложении alfabank\n- yoo_money - со счета электронного кошелька YooMoney\n- sberbank - оплата с подтверждением в приложении sber\n- b2b_sberbank - платежи от юр. лиц или ИП через СберБанк Бизнес Онлайн\n- tinkoff_bank - оплата с подтверждением в приложении tbank\n- sbp - через СБП (система быстрых платежей ЦБ РФ)\n- sber_loan - оплата в кредит или рассрочку от сбера\n- electronic_certificate - оплата с применением электронного сертификата\n- sber_bnpl - оплата по частям без оформления кредитного договора от сбера (buy now pay later)\n- alfa_pay - оплата с подтверждением в приложении alfabank\n"
+          },
+          "status" : {
+            "type" : "string",
+            "description" : "Фильтр по статусу платежа.\nВозможные значения:\n- pending - платеж ожидает подтверждения со стороны плательщика\n- waiting_for_capture - платеж ожидает подтверждения от продавца|мерчанта\n- succeeded - платеж завершен успешно\n- canceled - платеж завершен неуспешно\n"
+          }
+        }
+      },
+      "outputSchema" : {
+        "$schema" : "https://json-schema.org/draft/2020-12/schema",
+        "type" : "object",
+        "properties" : {
+          "items" : {
+            "type" : "array",
+            "items" : {
+              "type" : "object",
+              "properties" : {
+                "amount" : {
+                  "type" : "object",
+                  "properties" : {
+                    "currency" : {
+                      "type" : "string"
+                    },
+                    "value" : {
+                      "type" : "string",
+                      "description" : "Сумма в выбранной валюте. Всегда дробное значение. Разделитель дробной части — точка, разделитель тысяч отсутствует. Количество знаков после точки зависит от выбранной валюты. Пример: ~`1000.00`.\n"
+                    }
+                  },
+                  "required" : [ "currency", "value" ],
+                  "description" : "Сумма платежа.\n"
+                },
+                "confirmation_url" : {
+                  "type" : "string",
+                  "description" : "Ссылка на подтверждение платежа. Присутствует, если платеж ожидает подтверждения пользователем.\n"
+                },
+                "created_at" : {
+                  "type" : "string",
+                  "format" : "date-time",
+                  "description" : "Время создания заказа. Указывается по [UTC](https://ru.wikipedia.org/wiki/Всемирное_координированное_время)\nи передается в формате [ISO 8601](https://en.wikipedia.org/wiki/ISO_8601).\nПример: ~`2017-11-03T11:52:31.827Z`\n"
+                },
+                "description" : {
+                  "type" : "string",
+                  "description" : "Описание транзакции, указанное при создании платежа.\n",
+                  "maxLength" : 128
+                },
+                "id" : {
+                  "type" : "string",
+                  "description" : "Идентификатор платежа.\nДля этого параметра запрещено выдумывать значение. Если он не указан, запроси его у пользователя.\n",
+                  "minLength" : 36,
+                  "maxLength" : 36
+                },
+                "payment_method" : {
+                  "type" : "string"
+                },
+                "status" : {
+                  "type" : "string"
+                }
+              },
+              "required" : [ "amount", "created_at", "id", "status" ]
+            }
+          },
+          "next_cursor" : {
+            "type" : "string",
+            "description" : "Указатель на следующий фрагмент списка. Обязательный параметр, если размер списка больше размера выдачи (`limit`) и конец выдачи не достигнут. Значение этого поля указывается в поле `next_cursor` запроса для получения следующего фрагмента списка.\n"
+          }
+        },
+        "required" : [ "items" ]
+      }
+    }, {
+      "name" : "create_invoice",
+      "title" : "Создаёт счет на оплату через ЮKassa",
+      "description" : "Создаёт счет на оплату через ЮKassa",
+      "inputSchema" : {
+        "$schema" : "https://json-schema.org/draft/2020-12/schema",
+        "type" : "object",
+        "properties" : {
+          "amount" : {
+            "type" : "object",
+            "properties" : {
+              "currency" : {
+                "type" : "string"
+              },
+              "value" : {
+                "type" : "string",
+                "description" : "Сумма в выбранной валюте. Всегда дробное значение. Разделитель дробной части — точка, разделитель тысяч отсутствует. Количество знаков после точки зависит от выбранной валюты. Пример: ~`1000.00`.\n"
+              }
+            },
+            "required" : [ "currency", "value" ],
+            "description" : "Сумма платежа по счету.\nУказывается с кодом валюты.\nДля этого параметра запрещено выдумывать значение. Если он не указан, запроси его у пользователя.\n"
+          },
+          "cart" : {
+            "description" : "Перечисление товаров и услуг за которые выставлен счет. Плательщик увидит их на странице оплаты счета.  Для этого параметра запрещено выдумывать значение. Если он не указан, запроси его у пользователя.\n",
+            "type" : "array",
+            "items" : {
+              "type" : "object",
+              "properties" : {
+                "description" : {
+                  "type" : "string",
+                  "description" : "Название товара или услуги (от 1 до 128 символов). Пользователь увидит его на странице счета перед оплатой."
+                },
+                "discount_price" : {
+                  "type" : "object",
+                  "properties" : {
+                    "currency" : {
+                      "type" : "string"
+                    },
+                    "value" : {
+                      "type" : "string",
+                      "description" : "Сумма в выбранной валюте. Всегда дробное значение. Разделитель дробной части — точка, разделитель тысяч отсутствует. Количество знаков после точки зависит от выбранной валюты. Пример: ~`1000.00`.\n"
+                    }
+                  },
+                  "required" : [ "currency", "value" ],
+                  "description" : "Итоговая цена товара с учетом скидки. Если передана, то на странице счета цена отобразится с учетом скидки. Не нужно передавать, если пользователь оплачивает полную стоимость товара или услуги."
+                },
+                "price" : {
+                  "type" : "object",
+                  "properties" : {
+                    "currency" : {
+                      "type" : "string"
+                    },
+                    "value" : {
+                      "type" : "string",
+                      "description" : "Сумма в выбранной валюте. Всегда дробное значение. Разделитель дробной части — точка, разделитель тысяч отсутствует. Количество знаков после точки зависит от выбранной валюты. Пример: ~`1000.00`.\n"
+                    }
+                  },
+                  "required" : [ "currency", "value" ],
+                  "description" : "Полная цена товара или услуги. Пользователь увидит ее на странице счета перед оплатой."
+                },
+                "quantity" : {
+                  "type" : "number",
+                  "description" : "Количество товара.\nМожно передать целое или дробное число.\nРазделитель дробной части — точка, разделитель тысяч отсутствует, максимум три знака после точки.\nПример: ~`5.000`\n"
+                }
+              },
+              "required" : [ "description", "price", "quantity" ]
+            }
+          },
+          "description" : {
+            "type" : "string",
+            "description" : "Описание счета (не более 128 символов), которое вы увидите в личном кабинете ЮKassa, а плательщик — на странице оплаты  счета.\n",
+            "maxLength" : 128
+          },
+          "expires_at" : {
+            "type" : "string",
+            "format" : "date-time",
+            "description" : "Срок действия счета — дата и время, до которых можно оплатить выставленный счет. Указывается по [UTC](https://ru.wikipedia.org/wiki/Всемирное_координированное_время) и передается в формате [ISO 8601](https://en.wikipedia.org/wiki/ISO_8601). Пример: ~`2024-10-18T10:51:18.139Z`\n \n Присутствует только для счетов в статусе ~`pending`.\n"
+          },
+          "gateway_id" : {
+            "type" : "string",
+            "description" : "Идентификатор субаккаунта. Используется для разделения потоков платежей в рамках одного аккаунта.\nОбязателен к передаче если для аккаунта настроено несколько субаккаунтов.\n",
+            "x-mcp-header" : "Gateway-Id"
+          }
+        },
+        "required" : [ "amount", "cart", "expires_at" ]
+      },
+      "outputSchema" : {
+        "$schema" : "https://json-schema.org/draft/2020-12/schema",
+        "type" : "object",
+        "properties" : {
+          "amount" : {
+            "type" : "object",
+            "properties" : {
+              "currency" : {
+                "type" : "string"
+              },
+              "value" : {
+                "type" : "string",
+                "description" : "Сумма в выбранной валюте. Всегда дробное значение. Разделитель дробной части — точка, разделитель тысяч отсутствует. Количество знаков после точки зависит от выбранной валюты. Пример: ~`1000.00`.\n"
+              }
+            },
+            "required" : [ "currency", "value" ],
+            "description" : "Сумма платежа.\n"
+          },
+          "description" : {
+            "type" : "string",
+            "description" : "Описание счета, указанное при создании.\n",
+            "maxLength" : 128
+          },
+          "expires_at" : {
+            "type" : "string",
+            "format" : "date-time",
+            "description" : "Срок действия счета — дата и время, до которых можно оплатить выставленный счет. Присутствует только для счетов в статусе ~`pending`.\n"
+          },
+          "id" : {
+            "type" : "string",
+            "description" : "Идентификатор счета в ЮKassa.",
+            "minLength" : 39,
+            "maxLength" : 39
+          },
+          "payment_details" : {
+            "type" : "object",
+            "properties" : {
+              "id" : {
+                "type" : "string",
+                "description" : "Идентификатор платежа в ЮKassa.",
+                "minLength" : 36,
+                "maxLength" : 36
+              },
+              "status" : {
+                "type" : "string"
+              }
+            },
+            "required" : [ "id", "status" ],
+            "description" : "Данные о платеже по выставленному счету.\nПрисутствуют, только если платеж успешно %[подтвержден пользователем](/developers/payment-acceptance/getting-started/payment-process#user-confirmation).\n"
+          },
+          "status" : {
+            "type" : "string"
+          },
+          "url" : {
+            "type" : "string",
+            "description" : "URL страницы счета, который необходимо передать пользователю для оплаты. Не более 2048 символов.\n",
+            "maxLength" : 2048
+          }
+        },
+        "required" : [ "amount", "id", "status" ]
+      }
+    }, {
+      "name" : "get_invoice",
+      "title" : "Возвращает данные счета по его идентификатору",
+      "description" : "Возвращает данные счета по его идентификатору",
+      "inputSchema" : {
+        "$schema" : "https://json-schema.org/draft/2020-12/schema",
+        "type" : "object",
+        "properties" : {
+          "id" : {
+            "type" : "string",
+            "description" : "Идентификатор счета.\nДля этого параметра запрещено выдумывать значение. Если он не указан, запроси его у пользователя.\n",
+            "minLength" : 39,
+            "maxLength" : 39
+          }
+        },
+        "required" : [ "id" ]
+      },
+      "outputSchema" : {
+        "$schema" : "https://json-schema.org/draft/2020-12/schema",
+        "type" : "object",
+        "properties" : {
+          "amount" : {
+            "type" : "object",
+            "properties" : {
+              "currency" : {
+                "type" : "string"
+              },
+              "value" : {
+                "type" : "string",
+                "description" : "Сумма в выбранной валюте. Всегда дробное значение. Разделитель дробной части — точка, разделитель тысяч отсутствует. Количество знаков после точки зависит от выбранной валюты. Пример: ~`1000.00`.\n"
+              }
+            },
+            "required" : [ "currency", "value" ],
+            "description" : "Сумма счета.\n"
+          },
+          "description" : {
+            "type" : "string",
+            "description" : "Описание счета, указанное при создании счета.\n",
+            "maxLength" : 128
+          },
+          "expires_at" : {
+            "type" : "string",
+            "format" : "date-time",
+            "description" : "Срок действия счета — дата и время, до которых можно оплатить выставленный счет. Присутствует только для счетов в статусе ~`pending`.\n"
+          },
+          "id" : {
+            "type" : "string",
+            "description" : "Идентификатор счета.\nДля этого параметра запрещено выдумывать значение. Если он не указан, запроси его у пользователя.\n",
+            "minLength" : 39,
+            "maxLength" : 39
+          },
+          "payment_details" : {
+            "type" : "object",
+            "properties" : {
+              "id" : {
+                "type" : "string",
+                "description" : "Идентификатор платежа в ЮKassa.",
+                "minLength" : 36,
+                "maxLength" : 36
+              },
+              "status" : {
+                "type" : "string"
+              }
+            },
+            "required" : [ "id", "status" ],
+            "description" : "Данные о платеже по выставленному счету.\nПрисутствуют, только если платеж успешно %[подтвержден пользователем](/developers/payment-acceptance/getting-started/payment-process#user-confirmation).\n"
+          },
+          "status" : {
+            "type" : "string"
+          },
+          "url" : {
+            "type" : "string",
+            "description" : "URL страницы счета, который необходимо передать пользователю для оплаты. Не более 2048 символов.\n",
+            "maxLength" : 2048
+          }
+        },
+        "required" : [ "amount", "id", "status" ]
+      }
+    }, {
+      "name" : "get_refunds",
+      "title" : "Возвращает список возвратов",
+      "description" : "Возвращает список возвратов",
+      "inputSchema" : {
+        "$schema" : "https://json-schema.org/draft/2020-12/schema",
+        "type" : "object",
+        "properties" : {
+          "created_at_gte" : {
+            "type" : "string",
+            "format" : "date-time",
+            "description" : "Фильтр по времени создания: время должно быть больше указанного значения или равно ему («с такого-то момента включительно»).\nУказывается в формате [ISO 8601](https://en.wikipedia.org/wiki/ISO_8601). Пример: ~`created_at.gte=2018-07-18T10:51:18.139Z`\n"
+          },
+          "created_at_lte" : {
+            "type" : "string",
+            "format" : "date-time",
+            "description" : "Фильтр по времени создания: время должно быть меньше указанного значения или равно ему («по такой-то момент включительно»).\nУказывается в формате [ISO 8601](https://en.wikipedia.org/wiki/ISO_8601). Пример: ~`created_at.lte=2018-07-18T10:51:18.139Z`\n"
+          },
+          "limit" : {
+            "type" : "integer",
+            "description" : "Размер выдачи результатов запроса — количество объектов, передаваемых в ответе.\nВозможные значения: от 1 до 100. Пример: ~`limit=50`\n<br/>Значение по умолчанию: ~`10`\n",
+            "minimum" : 1,
+            "maximum" : 100
+          },
+          "next_cursor" : {
+            "type" : "string",
+            "description" : "Указатель на следующий фрагмент списка. Обязательный параметр, если размер списка больше размера выдачи (`limit`) и конец выдачи не достигнут."
+          },
+          "payment_id" : {
+            "type" : "string",
+            "description" : "Фильтр по идентификатору платежа (получить все возвраты по платежу).\nДля этого параметра запрещено выдумывать значение. Если он не указан, запроси его у пользователя.\n",
+            "minLength" : 36,
+            "maxLength" : 36
+          },
+          "status" : {
+            "type" : "string",
+            "description" : "Фильтр по статусу возврата.\nВозможные значения:\n- pending - возврат создан, но пока еще обрабатывается\n- succeeded - возврат успешно завершен\n- canceled - возврат отменен\n"
+          }
+        }
+      },
+      "outputSchema" : {
+        "$schema" : "https://json-schema.org/draft/2020-12/schema",
+        "type" : "object",
+        "properties" : {
+          "items" : {
+            "type" : "array",
+            "items" : {
+              "type" : "object",
+              "properties" : {
+                "amount" : {
+                  "type" : "object",
+                  "properties" : {
+                    "currency" : {
+                      "type" : "string"
+                    },
+                    "value" : {
+                      "type" : "string",
+                      "description" : "Сумма в выбранной валюте. Всегда дробное значение. Разделитель дробной части — точка, разделитель тысяч отсутствует. Количество знаков после точки зависит от выбранной валюты. Пример: ~`1000.00`.\n"
+                    }
+                  },
+                  "required" : [ "currency", "value" ],
+                  "description" : "Сумма, возвращенная пользователю.\n"
+                },
+                "created_at" : {
+                  "type" : "string",
+                  "format" : "date-time",
+                  "description" : "Время создания возврата. Указывается по [UTC](https://ru.wikipedia.org/wiki/Всемирное_координированное_время)\nи передается в формате [ISO 8601](https://en.wikipedia.org/wiki/ISO_8601),\nнапример ~`2017-11-03T11:52:31.827Z`\n"
+                },
+                "description" : {
+                  "type" : "string",
+                  "description" : "Основание для возврата денег пользователю.",
+                  "maxLength" : 250
+                },
+                "id" : {
+                  "type" : "string",
+                  "description" : "Идентификатор возврата.\nДля этого параметра запрещено выдумывать значение. Если он не указан, запроси его у пользователя.\n",
+                  "minLength" : 36,
+                  "maxLength" : 36
+                },
+                "payment_id" : {
+                  "type" : "string",
+                  "description" : "Фильтр по идентификатору платежа. Используйте, чтобы получить все чеки по конкретному платежу.\n",
+                  "minLength" : 36,
+                  "maxLength" : 36
+                },
+                "status" : {
+                  "type" : "string"
+                }
+              },
+              "required" : [ "amount", "created_at", "id", "payment_id", "status" ]
+            }
+          },
+          "next_cursor" : {
+            "type" : "string",
+            "description" : "Указатель на следующий фрагмент списка. Обязательный параметр, если размер списка больше размера выдачи (`limit`) и конец выдачи не достигнут. Значение этого поля указывается в поле `next_cursor` запроса для получения следующего фрагмента списка.\n"
+          }
+        },
+        "required" : [ "items" ]
+      }
+    }, {
+      "name" : "get_refund",
+      "title" : "Возвращает данные возврата по его идентификатору",
+      "description" : "Возвращает данные возврата по его идентификатору",
+      "inputSchema" : {
+        "$schema" : "https://json-schema.org/draft/2020-12/schema",
+        "type" : "object",
+        "properties" : {
+          "id" : {
+            "type" : "string",
+            "description" : "Идентификатор возврата.\nДля этого параметра запрещено выдумывать значение. Если он не указан, запроси его у пользователя.\n",
+            "minLength" : 36,
+            "maxLength" : 36
+          }
+        },
+        "required" : [ "id" ]
+      },
+      "outputSchema" : {
+        "$schema" : "https://json-schema.org/draft/2020-12/schema",
+        "type" : "object",
+        "properties" : {
+          "amount" : {
+            "type" : "object",
+            "properties" : {
+              "currency" : {
+                "type" : "string"
+              },
+              "value" : {
+                "type" : "string",
+                "description" : "Сумма в выбранной валюте. Всегда дробное значение. Разделитель дробной части — точка, разделитель тысяч отсутствует. Количество знаков после точки зависит от выбранной валюты. Пример: ~`1000.00`.\n"
+              }
+            },
+            "required" : [ "currency", "value" ],
+            "description" : "Сумма, возвращенная пользователю.\n"
+          },
+          "created_at" : {
+            "type" : "string",
+            "format" : "date-time",
+            "description" : "Время создания возврата. Указывается по [UTC](https://ru.wikipedia.org/wiki/Всемирное_координированное_время)\nи передается в формате [ISO 8601](https://en.wikipedia.org/wiki/ISO_8601),\nнапример ~`2017-11-03T11:52:31.827Z`\n"
+          },
+          "description" : {
+            "type" : "string",
+            "description" : "Основание для возврата денег пользователю.",
+            "maxLength" : 250
+          },
+          "id" : {
+            "type" : "string",
+            "description" : "Идентификатор возврата.\nДля этого параметра запрещено выдумывать значение. Если он не указан, запроси его у пользователя.\n",
+            "minLength" : 36,
+            "maxLength" : 36
+          },
+          "payment_id" : {
+            "type" : "string",
+            "description" : "Идентификатор платежа в ЮKassa для отображения информации о чеке в [личном кабинете](https://yookassa.ru/my/payments), на платеж не влияет.\nОбязательный параметр при создании %[чека прихода](/developers/payment-acceptance/receipts/54fz/other-services/payments#create-receipt) (тип чека — ~`payment`, статус платежа — ~`waiting_for_capture` или ~`succeeded`) и при создании %[чека возврата прихода](/developers/payment-acceptance/receipts/54fz/other-services/payments#payment-receipt-part-capture) для отмененного или частично подтвержденного платежа (тип чека — ~`refund`, статус платежа — ~`canceled` или ~`succeeded`).\n\nДля одного платежа можно создать не более 50 чеков.\n",
+            "minLength" : 36,
+            "maxLength" : 36
+          },
+          "status" : {
+            "type" : "string"
+          }
+        },
+        "required" : [ "amount", "created_at", "id", "payment_id", "status" ]
+      }
+    } ]
+  }
+}

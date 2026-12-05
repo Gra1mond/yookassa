@@ -1,0 +1,17 @@
+{
+  "jsonrpc" : "2.0",
+  "id" : 3,
+  "result" : {
+    "content" : [ {
+      "type" : "text",
+      "text" : "invalid_request"
+    }, {
+      "type" : "text",
+      "text" : "Receipt is missing or illegal"
+    }, {
+      "type" : "text",
+      "text" : "receipt"
+    } ],
+    "isError" : true
+  }
+}

@@ -1,0 +1,431 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Агент оплат — настройки</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+  :root {
+    --bg: var(--tg-theme-secondary-bg-color, #f2f3f5);
+    --card: var(--tg-theme-bg-color, #ffffff);
+    --text: var(--tg-theme-text-color, #16181d);
+    --hint: var(--tg-theme-hint-color, #7a808a);
+    --accent: var(--tg-theme-button-color, #2f6df6);
+    --accent-text: var(--tg-theme-button-text-color, #ffffff);
+    --link: var(--tg-theme-link-color, #2f6df6);
+    --sep: color-mix(in srgb, var(--hint) 22%, transparent);
+    --soft: color-mix(in srgb, var(--accent) 10%, var(--card));
+    --ok: #1f9d55; --warn: #c27c0e; --bad: #d64545;
+    --radius: 14px;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not(.tg) { --bg:#0f1115; --card:#191c22; --text:#e8eaee; --hint:#8b919c; --accent:#4c86ff; --link:#6c9bff; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text);
+         font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; }
+  .wrap { max-width: 760px; margin: 0 auto; padding: 12px 12px 96px; }
+  header { display:flex; align-items:center; gap:10px; padding: 6px 4px 12px; }
+  header .logo { width:36px; height:36px; border-radius:10px; background:var(--accent); color:var(--accent-text);
+                 display:grid; place-items:center; font-weight:700; }
+  header h1 { font-size:17px; margin:0; line-height:1.2; }
+  header .sub { color:var(--hint); font-size:13px; }
+  .tabs { position:sticky; top:0; z-index:5; display:grid; grid-template-columns:repeat(4,1fr); gap:4px;
+          background:var(--bg); padding:6px 0 10px; }
+  .tabs button { border:0; border-radius:10px; padding:9px 4px; background:var(--card); color:var(--text);
+                 font:inherit; font-size:14px; cursor:pointer; }
+  .tabs button.on { background:var(--accent); color:var(--accent-text); font-weight:600; }
+  .card { background:var(--card); border-radius:var(--radius); padding:14px; margin-bottom:12px; }
+  .card h2 { font-size:15px; margin:0 0 4px; display:flex; align-items:center; gap:8px; }
+  .card p.lead { color:var(--hint); margin:0 0 12px; font-size:13px; }
+  .badge { font-size:11px; font-weight:600; padding:2px 8px; border-radius:999px; background:var(--soft); color:var(--link); }
+  .badge.custom { background: color-mix(in srgb, var(--warn) 16%, var(--card)); color: var(--warn); }
+  label.f { display:block; margin:10px 0 4px; font-size:13px; color:var(--hint); }
+  input[type=text], textarea { width:100%; border:1px solid var(--sep); border-radius:10px; padding:10px 12px;
+         background:var(--bg); color:var(--text); font:inherit; outline:none; }
+  textarea { min-height:120px; resize:vertical; line-height:1.5; }
+  textarea.rules { min-height: 280px; }
+  input:focus, textarea:focus { border-color: var(--accent); }
+  .row { display:flex; gap:8px; flex-wrap:wrap; margin-top:10px; align-items:center; }
+  .btn { border:0; border-radius:10px; padding:10px 14px; font:inherit; font-weight:600; cursor:pointer;
+         background:var(--accent); color:var(--accent-text); }
+  .btn.ghost { background:var(--soft); color:var(--link); }
+  .btn.danger { background: color-mix(in srgb, var(--bad) 14%, var(--card)); color:var(--bad); }
+  .btn.small { padding:7px 10px; font-size:13px; }
+  .btn:disabled { opacity:.5; cursor:default; }
+  .muted { color:var(--hint); font-size:13px; }
+  .count { margin-left:auto; color:var(--hint); font-size:12px; }
+  details summary { cursor:pointer; font-weight:600; list-style:none; display:flex; justify-content:space-between; }
+  details summary::after { content:"›"; color:var(--hint); transform:rotate(90deg); transition:.2s; }
+  details[open] summary::after { transform:rotate(-90deg); }
+  pre.ro { white-space:pre-wrap; background:var(--bg); border-radius:10px; padding:10px 12px; margin:8px 0 0;
+           font:13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; color:var(--text); }
+  /* поля ограничений */
+  .field { display:flex; align-items:center; gap:12px; padding:12px 0; border-top:1px solid var(--sep); }
+  .field:first-of-type { border-top:0; }
+  .field .txt { flex:1; min-width:0; }
+  .field .lbl { font-weight:500; }
+  .field .hint { color:var(--hint); font-size:12.5px; margin-top:2px; }
+  .field.off { opacity:.45; }
+  .field .dot { width:6px; height:6px; border-radius:50%; background:var(--warn); display:inline-block; margin-left:6px; vertical-align:middle; }
+  .switch { position:relative; width:50px; height:30px; flex:none; }
+  .switch input { opacity:0; width:0; height:0; }
+  .switch span { position:absolute; inset:0; border-radius:999px; background:var(--sep); transition:.2s; cursor:pointer; }
+  .switch span::before { content:""; position:absolute; width:24px; height:24px; left:3px; top:3px; border-radius:50%;
+                         background:#fff; box-shadow:0 1px 3px rgba(0,0,0,.25); transition:.2s; }
+  .switch input:checked + span { background:var(--ok); }
+  .switch input:checked + span::before { transform:translateX(20px); }
+  .stepper { display:flex; align-items:center; border:1px solid var(--sep); border-radius:10px; overflow:hidden; flex:none; }
+  .stepper button { border:0; background:var(--bg); color:var(--text); width:34px; height:34px; font-size:18px; cursor:pointer; }
+  .stepper input { width:72px; border:0; text-align:center; background:var(--card); color:var(--text); font:inherit; height:34px; outline:none; }
+  /* шаблоны */
+  .tpl { border-top:1px solid var(--sep); padding-top:12px; margin-top:12px; }
+  .tpl:first-of-type { border-top:0; margin-top:0; padding-top:0; }
+  .tpl .head { display:flex; align-items:center; gap:8px; margin-bottom:6px; font-weight:600; font-size:14px; }
+  .chips { display:flex; gap:6px; flex-wrap:wrap; margin:6px 0; }
+  .chip { font:12px ui-monospace, Menlo, monospace; padding:3px 8px; border-radius:8px; background:var(--soft); color:var(--link); cursor:pointer; border:0; }
+  .preview { background:var(--soft); border-radius:12px 12px 12px 4px; padding:9px 12px; font-size:14px; margin-top:8px; white-space:pre-wrap; }
+  .preview .pay { display:block; margin-top:8px; text-align:center; background:var(--card); color:var(--link); border-radius:8px; padding:6px; font-weight:600; font-size:13px; }
+  /* сводка */
+  .metrics { display:grid; grid-template-columns:repeat(2,1fr); gap:8px; }
+  @media (min-width:560px) { .metrics { grid-template-columns:repeat(4,1fr); } }
+  .metric { background:var(--card); border-radius:var(--radius); padding:12px; }
+  .metric .v { font-size:22px; font-weight:700; letter-spacing:-.3px; }
+  .metric .k { color:var(--hint); font-size:12.5px; }
+  .metric.big { grid-column: 1 / -1; }
+  .metric.big .v { font-size:28px; color:var(--ok); }
+  .item { display:flex; gap:10px; align-items:center; padding:10px 0; border-top:1px solid var(--sep); }
+  .item:first-child { border-top:0; }
+  .item .main { flex:1; min-width:0; }
+  .item .t { font-weight:500; }
+  .item .s { color:var(--hint); font-size:12.5px; }
+  .st { font-size:11.5px; font-weight:600; padding:2px 8px; border-radius:999px; white-space:nowrap; }
+  .st.open { background: color-mix(in srgb, var(--warn) 15%, var(--card)); color:var(--warn); }
+  .st.paid { background: color-mix(in srgb, var(--ok) 15%, var(--card)); color:var(--ok); }
+  .st.other { background:var(--soft); color:var(--hint); }
+  .st.mgr { background: color-mix(in srgb, var(--bad) 12%, var(--card)); color:var(--bad); }
+  table.calls { width:100%; border-collapse:collapse; font-size:13px; }
+  table.calls td { padding:6px 0; border-top:1px solid var(--sep); }
+  table.calls td.n { text-align:right; color:var(--hint); }
+  .src { font:11px ui-monospace, Menlo, monospace; padding:2px 6px; border-radius:6px; margin-right:6px; }
+  .src.mcp { background: color-mix(in srgb, var(--ok) 15%, var(--card)); color:var(--ok); }
+  .src.api { background: color-mix(in srgb, var(--warn) 15%, var(--card)); color:var(--warn); }
+  .src.llm { background:var(--soft); color:var(--link); }
+  .empty { color:var(--hint); font-size:13px; padding:6px 0; }
+  .toast { position:fixed; left:50%; bottom:20px; transform:translateX(-50%) translateY(30px); opacity:0;
+           background:#222; color:#fff; padding:10px 16px; border-radius:12px; font-size:14px; transition:.25s; z-index:20; max-width:90%; }
+  .toast.show { opacity:1; transform:translateX(-50%) translateY(0); }
+  .toast.err { background: var(--bad); }
+  .sticky { position:sticky; bottom:12px; display:flex; gap:8px; margin-top:4px; }
+  .sticky .btn { flex:1; box-shadow:0 4px 14px rgba(0,0,0,.12); }
+  #login { display:none; }
+  .hidden { display:none !important; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="logo">₽</div>
+    <div>
+      <h1 id="shop">Агент оплат</h1>
+      <div class="sub" id="sub">настройки агента</div>
+    </div>
+  </header>
+
+  <div class="card" id="login">
+    <h2>Вход</h2>
+    <p class="lead">Откройте приложение из Telegram — кнопкой «Настройки» у бота. Для браузера введите код менеджера из .env (MANAGER_CODE).</p>
+    <input type="text" id="key" placeholder="код менеджера">
+    <div class="row"><button class="btn" onclick="login()">Войти</button></div>
+  </div>
+
+  <div id="app" class="hidden">
+    <nav class="tabs">
+      <button data-tab="rules" class="on">Правила</button>
+      <button data-tab="limits">Ограничения</button>
+      <button data-tab="messages">Сообщения</button>
+      <button data-tab="summary">Сводка</button>
+    </nav>
+
+    <!-- ПРАВИЛА -->
+    <section data-pane="rules">
+      <div class="card">
+        <h2>Правила общения <span class="badge" id="rulesBadge">по умолчанию</span></h2>
+        <p class="lead">Своими словами: тон, что предлагать первым, когда звать менеджера, особые случаи.
+          Агент читает этот текст перед каждым ответом — изменения действуют сразу.</p>
+        <textarea class="rules" id="rules"></textarea>
+        <div class="row">
+          <button class="btn" onclick="saveRules()">Сохранить правила</button>
+          <button class="btn ghost" onclick="resetRules()">Вернуть по умолчанию</button>
+          <span class="count" id="rulesCount"></span>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Магазин</h2>
+        <p class="lead">Как агент представляется покупателям.</p>
+        <div id="company"></div>
+        <div class="row"><button class="btn" onclick="saveCompany()">Сохранить</button></div>
+      </div>
+
+      <div class="card">
+        <details>
+          <summary>Что агент делает всегда — менять нельзя</summary>
+          <p class="muted" style="margin:8px 0 0">Безопасность денег и закон: эти правила стоят выше правил магазина,
+            и покупатель не может их отменить («мне менеджер разрешил»).</p>
+          <pre class="ro" id="core"></pre>
+        </details>
+      </div>
+      <div class="card">
+        <details>
+          <summary>Лимиты, которые сейчас видит агент</summary>
+          <p class="muted" style="margin:8px 0 0">Собираются из вкладки «Ограничения». Их проверяет код, а не только модель.</p>
+          <pre class="ro" id="limitsPreview"></pre>
+        </details>
+      </div>
+    </section>
+
+    <!-- ОГРАНИЧЕНИЯ -->
+    <section data-pane="limits" class="hidden">
+      <div class="card">
+        <h2>Жёсткие ограничения</h2>
+        <p class="lead">Их соблюдает код: выключенное действие агенту даже не показывается, а дату или сумму сверх
+          лимита система не примет. Точка у названия — значение изменено.</p>
+        <div id="fields"></div>
+      </div>
+      <div class="sticky">
+        <button class="btn" onclick="savePolicy()">Сохранить ограничения</button>
+        <button class="btn ghost" style="flex:none" onclick="resetPolicy()">Сбросить</button>
+      </div>
+    </section>
+
+    <!-- СООБЩЕНИЯ -->
+    <section data-pane="messages" class="hidden">
+      <div class="card">
+        <h2>Шаблоны сообщений</h2>
+        <p class="lead">Первое сообщение по причине отказа пишет код по шаблону — быстро и предсказуемо, без модели.
+          Дальше разговор ведёт агент. Нажмите на подстановку, чтобы вставить её.</p>
+        <div id="templates"></div>
+      </div>
+      <div class="sticky"><button class="btn" onclick="saveTemplates()">Сохранить шаблоны</button></div>
+    </section>
+
+    <!-- СВОДКА -->
+    <section data-pane="summary" class="hidden">
+      <div class="metrics" id="metrics"></div>
+      <div class="card" style="margin-top:12px">
+        <h2>Ждут решения менеджера</h2>
+        <div id="approvals"></div>
+      </div>
+      <div class="card">
+        <h2>Случаи <button class="btn small ghost" style="margin-left:auto" onclick="load()">Обновить</button></h2>
+        <div id="cases"></div>
+      </div>
+      <div class="card">
+        <h2>Вызовы ЮKassa и модели</h2>
+        <p class="lead">MCP — основной путь; API — только то, чего в MCP нет (причина отказа, автосписание, возврат).</p>
+        <table class="calls" id="calls"></table>
+      </div>
+    </section>
+  </div>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+const tg = window.Telegram && Telegram.WebApp;
+const inTelegram = !!(tg && tg.initData);
+if (inTelegram) { document.documentElement.classList.add('tg'); tg.ready(); tg.expand(); }
+let S = null, refreshTimer = null;
+const SAMPLE = { name: 'Анна', amount: '990', product: 'Python с нуля' };
+
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const money = v => Number(v || 0).toLocaleString('ru-RU', {maximumFractionDigits: 2});
+function headers() {
+  const h = {'Content-Type': 'application/json'};
+  if (inTelegram) h['X-Init-Data'] = tg.initData; else h['X-Admin-Key'] = localStorage.getItem('adminKey') || '';
+  return h;
+}
+function toast(text, err) {
+  const t = document.getElementById('toast');
+  t.textContent = text; t.className = 'toast show' + (err ? ' err' : '');
+  clearTimeout(t._h); t._h = setTimeout(() => t.className = 'toast', 2200);
+  if (inTelegram && tg.HapticFeedback) tg.HapticFeedback.notificationOccurred(err ? 'error' : 'success');
+}
+async function api(path, body) {
+  const r = await fetch(path, { method: body ? 'POST' : 'GET', headers: headers(), body: body ? JSON.stringify(body) : undefined });
+  if (r.status === 401 || r.status === 403) { showLogin(r.status === 403 ? 'Вы не зарегистрированы как менеджер: отправьте /manager <код> в чате менеджера.' : null); throw new Error('auth'); }
+  if (!r.ok) { const t = await r.text(); toast(t || 'Ошибка', true); throw new Error(t); }
+  return r.json();
+}
+function showLogin(msg) {
+  document.getElementById('app').classList.add('hidden');
+  document.getElementById('login').style.display = 'block';
+  if (msg) document.querySelector('#login .lead').textContent = msg;
+}
+function login() { localStorage.setItem('adminKey', document.getElementById('key').value.trim()); load(); }
+
+async function load() {
+  try { S = await api('/api/state'); } catch (e) { return; }
+  document.getElementById('login').style.display = 'none';
+  document.getElementById('app').classList.remove('hidden');
+  render();
+}
+
+function render() {
+  document.getElementById('shop').textContent = S.company.name || 'Агент оплат';
+  document.getElementById('sub').textContent = 'агент оплат' + (S.model ? ' · модель ' + S.model : '');
+  // правила
+  const ta = document.getElementById('rules');
+  if (document.activeElement !== ta) ta.value = S.rules;
+  const b = document.getElementById('rulesBadge');
+  b.textContent = S.rules_custom ? 'свои' : 'по умолчанию'; b.className = 'badge' + (S.rules_custom ? ' custom' : '');
+  rulesCount();
+  document.getElementById('core').textContent = S.core;
+  document.getElementById('limitsPreview').textContent = S.limits_preview;
+  document.getElementById('company').innerHTML = S.company_meta.map(([k, label]) =>
+    `<label class="f">${esc(label)}</label><input type="text" data-company="${k}" value="${esc(S.company[k])}">`).join('');
+  renderFields(); renderTemplates(); renderSummary();
+}
+
+function rulesCount() {
+  const n = document.getElementById('rules').value.length;
+  document.getElementById('rulesCount').textContent = n + ' / 6000';
+}
+document.getElementById('rules').addEventListener('input', rulesCount);
+
+// ---------- ограничения ----------
+function renderFields() {
+  const values = Object.fromEntries(S.fields.map(f => [f.key, f.value]));
+  document.getElementById('fields').innerHTML = S.fields.map(f => {
+    const off = f.dep && !values[f.dep];
+    const dot = f.changed ? '<span class="dot" title="изменено"></span>' : '';
+    const control = f.type === 'bool'
+      ? `<label class="switch"><input type="checkbox" data-key="${f.key}" ${f.value ? 'checked' : ''}><span></span></label>`
+      : `<div class="stepper"><button data-step="-1" data-for="${f.key}">−</button><input inputmode="numeric" data-key="${f.key}" value="${esc(f.value)}" data-min="${f.min}" data-max="${f.max}"><button data-step="1" data-for="${f.key}">+</button></div>`;
+    return `<div class="field ${off ? 'off' : ''}" data-dep="${f.dep || ''}"><div class="txt"><div class="lbl">${esc(f.label)}${dot}</div>${f.hint ? `<div class="hint">${esc(f.hint)}</div>` : ''}</div>${control}</div>`;
+  }).join('');
+}
+document.getElementById('fields').addEventListener('click', e => {
+  const btn = e.target.closest('button[data-step]'); if (!btn) return;
+  const input = document.querySelector(`#fields input[data-key="${btn.dataset.for}"]`);
+  const v = Math.min(+input.dataset.max, Math.max(+input.dataset.min, (parseInt(input.value) || 0) + +btn.dataset.step));
+  input.value = v;
+});
+document.getElementById('fields').addEventListener('change', e => {
+  if (e.target.type !== 'checkbox') return;
+  document.querySelectorAll(`#fields .field[data-dep="${e.target.dataset.key}"]`).forEach(el => el.classList.toggle('off', !e.target.checked));
+});
+async function savePolicy() {
+  const values = {};
+  document.querySelectorAll('#fields [data-key]').forEach(el => values[el.dataset.key] = el.type === 'checkbox' ? el.checked : el.value);
+  try { S = await api('/api/policy', { values }); render(); toast('Ограничения сохранены'); } catch (e) {}
+}
+async function resetPolicy() {
+  if (!confirm('Вернуть ограничения из файла настроек магазина?')) return;
+  try { S = await api('/api/policy', { reset: true }); render(); toast('Сброшено'); } catch (e) {}
+}
+
+// ---------- правила и магазин ----------
+async function saveRules() {
+  try { S = await api('/api/rules', { text: document.getElementById('rules').value }); render(); toast('Правила сохранены — действуют со следующего ответа'); } catch (e) {}
+}
+async function resetRules() {
+  if (!confirm('Вернуть правила общения по умолчанию? Ваш текст будет удалён.')) return;
+  try { S = await api('/api/rules', { reset: true }); document.getElementById('rules').value = S.rules; render(); toast('Вернул правила по умолчанию'); } catch (e) {}
+}
+async function saveCompany() {
+  const body = {}; document.querySelectorAll('[data-company]').forEach(el => body[el.dataset.company] = el.value);
+  try { S = await api('/api/company', body); render(); toast('Сохранено'); } catch (e) {}
+}
+
+// ---------- шаблоны ----------
+function fill(text) {
+  const vars = { ...SAMPLE, signature: S.company.signature, company: S.company.name };
+  return text.replace(/\{(\w+)\}/g, (m, k) => vars[k] ?? m);
+}
+function renderTemplates() {
+  document.getElementById('templates').innerHTML = S.templates.map(t => `
+    <div class="tpl" data-tpl="${t.key}">
+      <div class="head">${esc(t.label)} ${t.changed ? '<span class="badge custom">свой</span>' : ''}
+        ${t.changed ? `<button class="btn small ghost" style="margin-left:auto" onclick="resetTemplate('${t.key}')">По умолчанию</button>` : ''}</div>
+      <textarea data-key="${t.key}">${esc(t.text)}</textarea>
+      <div class="chips">${S.template_vars.map(v => `<button class="chip" data-var="${v}">{${v}}</button>`).join('')}</div>
+      <div class="preview"><span class="pv">${esc(fill(t.text))}</span>${['paid','stopped','handoff'].includes(t.key) ? '' : '<span class="pay">Оплатить 990 ₽</span>'}</div>
+    </div>`).join('');
+}
+document.getElementById('templates').addEventListener('input', e => {
+  if (e.target.tagName !== 'TEXTAREA') return;
+  e.target.closest('.tpl').querySelector('.pv').textContent = fill(e.target.value);
+});
+document.getElementById('templates').addEventListener('click', e => {
+  const chip = e.target.closest('.chip'); if (!chip) return;
+  const ta = chip.closest('.tpl').querySelector('textarea');
+  const pos = ta.selectionStart ?? ta.value.length, ins = `{${chip.dataset.var}}`;
+  ta.value = ta.value.slice(0, pos) + ins + ta.value.slice(ta.selectionEnd ?? pos);
+  ta.focus(); ta.selectionStart = ta.selectionEnd = pos + ins.length;
+  ta.dispatchEvent(new Event('input', { bubbles: true }));
+});
+async function saveTemplates() {
+  const values = {}; document.querySelectorAll('#templates textarea').forEach(t => values[t.dataset.key] = t.value);
+  try { S = await api('/api/templates', { values }); render(); toast('Шаблоны сохранены'); } catch (e) {}
+}
+async function resetTemplate(key) {
+  try { S = await api('/api/templates', { reset: key }); render(); toast('Вернул шаблон по умолчанию'); } catch (e) {}
+}
+
+// ---------- сводка ----------
+const KIND = { autopay: 'автосписание', checkout: 'оплата на сайте', request: 'обращение' };
+const OUTCOME = { recovered_auto: 'агент', recovered_silent: 'тихий повтор', recovered_with_manager: 'с менеджером', refunded: 'возврат' };
+function renderSummary() {
+  const m = S.metrics;
+  const pct = m.cases ? Math.round(100 * m.paid / m.cases) : 0;
+  document.getElementById('metrics').innerHTML = `
+    <div class="metric big"><div class="v">${money(m.saved)} ₽</div><div class="k">спасено из ${money(m.debt)} ₽ сорвавшихся платежей</div></div>
+    <div class="metric"><div class="v">${pct}%</div><div class="k">случаев спасено (${m.paid} из ${m.cases})</div></div>
+    <div class="metric"><div class="v">${m.auto}</div><div class="k">закрыто без менеджера</div></div>
+    <div class="metric"><div class="v">${m.open}</div><div class="k">в работе${m.manager ? `, ${m.manager} у менеджера` : ''}</div></div>
+    <div class="metric"><div class="v">${m.opted_out}</div><div class="k">отключили автосписания</div></div>`;
+  document.getElementById('approvals').innerHTML = S.approvals.length ? S.approvals.map(a => `
+    <div class="item"><div class="main"><div class="t">Возврат ${money(a.payload.amount)} ₽ — ${esc(a.customer)}</div>
+      <div class="s">«${esc(a.payload.reason)}» · случай #${a.case_id}</div></div>
+      <button class="btn small" onclick="approve(${a.id}, true)">Вернуть</button>
+      <button class="btn small danger" onclick="approve(${a.id}, false)">Отклонить</button></div>`).join('')
+    : '<div class="empty">Нет заявок — всё решено.</div>';
+  document.getElementById('cases').innerHTML = S.cases.length ? S.cases.map(c => {
+    const st = c.status === 'open' ? (c.mode === 'manager' ? '<span class="st mgr">у менеджера</span>' : '<span class="st open">в работе</span>')
+      : c.status === 'paid' ? `<span class="st paid">оплачено${OUTCOME[c.outcome] ? ' · ' + OUTCOME[c.outcome] : ''}</span>` : `<span class="st other">${esc(c.status)}</span>`;
+    const action = c.status !== 'open' ? '' : c.mode === 'manager'
+      ? `<button class="btn small ghost" onclick="setMode(${c.id}, 'agent')">Агенту</button>`
+      : `<button class="btn small ghost" onclick="setMode(${c.id}, 'manager')">Взять</button>`;
+    const sum = c.kind === 'request' ? 'без долга' : `${money(c.amount)} ₽${c.remaining && c.remaining < c.amount ? `, осталось ${money(c.remaining)}` : ''}`;
+    return `<div class="item"><div class="main"><div class="t">#${c.id} ${esc(c.customer)} · ${sum}</div>
+      <div class="s">${esc(KIND[c.kind] || c.kind)}${c.reason_ru ? ' · ' + esc(c.reason_ru) : ''}</div></div>${st}${action}</div>`;
+  }).join('') : '<div class="empty">Случаев пока нет.</div>';
+  document.getElementById('calls').innerHTML = S.calls.length ? S.calls.map(c =>
+    `<tr><td><span class="src ${esc(c.source)}">${esc(c.source.toUpperCase())}</span>${esc(c.name)}</td><td class="n">${c.n}${c.ok < c.n ? ` · ошибок ${c.n - c.ok}` : ''}</td></tr>`).join('')
+    : '<tr><td class="empty">Вызовов пока не было.</td></tr>';
+}
+async function approve(id, ok) {
+  if (ok && !confirm('Вернуть деньги покупателю?')) return;
+  try { const r = await api('/api/approval', { id, ok }); S = r; render(); toast(r.note || 'Готово'); } catch (e) {}
+}
+async function setMode(id, mode) {
+  try { S = await api('/api/case_mode', { id, mode }); render(); toast(mode === 'manager' ? 'Случай ведёте вы' : 'Случай снова у агента'); } catch (e) {}
+}
+
+// ---------- вкладки ----------
+document.querySelector('.tabs').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  document.querySelectorAll('.tabs button').forEach(x => x.classList.toggle('on', x === b));
+  document.querySelectorAll('[data-pane]').forEach(p => p.classList.toggle('hidden', p.dataset.pane !== b.dataset.tab));
+  clearInterval(refreshTimer);
+  if (b.dataset.tab === 'summary') { load(); refreshTimer = setInterval(load, 15000); }
+});
+
+const qsKey = new URLSearchParams(location.search).get('key');
+if (qsKey) { localStorage.setItem('adminKey', qsKey); history.replaceState(null, '', location.pathname); }
+if (!inTelegram && !localStorage.getItem('adminKey')) showLogin(); else load();
+</script>
+</body>
+</html>
