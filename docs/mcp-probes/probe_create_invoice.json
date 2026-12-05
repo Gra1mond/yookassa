@@ -1,0 +1,22 @@
+{
+  "jsonrpc" : "2.0",
+  "id" : 6,
+  "result" : {
+    "content" : [ {
+      "type" : "text",
+      "text" : "{\"id\":\"in-32a5e83d-0000-0050-8a55-950f5bbd1606\",\"status\":\"pending\",\"amount\":{\"value\":\"10.00\",\"currency\":\"RUB\"},\"url\":\"https://yookassa.ru/my/i/axPUfb5RV6-L/a\",\"description\":\"probe invoice\",\"expires_at\":\"2026-12-06T09:08:12.000Z\"}"
+    } ],
+    "isError" : false,
+    "structuredContent" : {
+      "id" : "in-32a5e83d-0000-0050-8a55-950f5bbd1606",
+      "status" : "pending",
+      "amount" : {
+        "value" : "10.00",
+        "currency" : "RUB"
+      },
+      "url" : "https://yookassa.ru/my/i/axPUfb5RV6-L/a",
+      "description" : "probe invoice",
+      "expires_at" : "2026-12-06T09:08:12.000Z"
+    }
+  }
+}
