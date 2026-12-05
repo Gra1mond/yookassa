@@ -15,7 +15,12 @@ def _load_env(path: Path) -> None:
         if not line or line.startswith("#") or "=" not in line:
             continue
         key, value = line.split("=", 1)
-        os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
+        value = value.strip()
+        if value[:1] in ('"', "'"):
+            value = value.strip('"').strip("'")
+        elif " #" in value or value.startswith("#"):  # комментарий в конце строки, как в .env.example
+            value = value.split(" #", 1)[0].strip() if not value.startswith("#") else ""
+        os.environ.setdefault(key.strip(), value)
 
 
 _load_env(ROOT / ".env")
