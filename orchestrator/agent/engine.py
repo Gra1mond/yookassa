@@ -171,6 +171,12 @@ class Engine:
 
     async def pay_link(self, case: dict) -> tuple[str, float]:
         """Ссылка на остаток долга: живую неоплаченную переиспользуем, иначе создаём через MCP."""
+        # Брошенная оплата на сайте: исходный платёж ещё pending (ЮKassa отменит его сама ~через час) и по
+        # его ссылке можно заплатить. Новая ссылка рядом с живой = риск двойной оплаты, поэтому даём исходную.
+        original = store.one("SELECT url, amount FROM payments WHERE payment_id=? AND purpose='order' AND status='pending'",
+                             case["payment_id"])
+        if original and original["url"] and not case["paid"]:
+            return original["url"], original["amount"]
         row = store.one("SELECT url, amount FROM payments WHERE case_id=? AND purpose='recovery_link' AND status='pending' "
                         "AND amount=? ORDER BY created_at DESC LIMIT 1", case["id"], policy.remaining(case))
         if row and row["url"]:
