@@ -16,7 +16,7 @@ import subprocess
 import sys
 import time
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -202,20 +202,149 @@ async def s_silence(run: Run) -> None:
               len(rec.to("anna")) == 1 + int(policy.POLICY.get("max_reminders", 1)))
 
 
+async def pay_part_by_card(engine: Engine, case: dict, amount: float) -> dict:
+    """Вместо оплаты страницы ЮKassa (нужен браузер): снимаем ссылку и списываем ту же сумму с сохранённой
+    тестовой карты — ядро зачитывает часть так же, как оплату по ссылке."""
+    go_id = engine.go_case_id(case)
+    remote = await go_core.get_case(go_id)
+    if remote["active_payment_id"]:
+        await go_core.detach(go_id, remote["active_payment_id"])
+    p = await yk.autopay(CARD_OK, amount, f"Тест: оплата части {amount}", f"e2e-part-{uuid.uuid4().hex[:8]}")
+    await go_core.attach(go_id, p["id"])
+    return p
+
+
 async def s_split(run: Run) -> None:
-    """Просьба о частях в случае из ядра: ядро принимает только всю сумму — агент не обещает части."""
+    """Оплата частями в кейсе из ядра: ссылка на половину, зачёт части, напоминание о второй, закрытие."""
     engine, rec = fresh()
     case = await declined_case(engine, rec, run)
     if not case:
         return
     reply, buttons = await say(engine, "anna", "давайте половину сейчас, а половину через неделю")
     tools = [d["tool"] for d in store.all_("SELECT tool FROM decisions WHERE actor='agent' AND case_id=?", case["id"])]
-    promised = any(w in reply.lower() for w in ("разделим", "разобьём", "разбил", "первую часть", "оплатите половину"))
-    run.check("агент не обещал оплату частями", not promised and "split_payment" not in tools, reply[:110])
+    half = round(case["amount"] / 2, 2)
     remote = await go_core.get_case(engine.go_case_id(case))
-    run.check("в ядре по-прежнему одна ссылка на всю сумму",
-              links_created(case["id"]) == 1 and remote["remaining_minor"] == round(case["amount"] * 100))
-    run.check("просьбу о частях передал менеджеру", "handoff_to_manager" in tools, ", ".join(tools))
+    part_url = link_of(buttons)
+    run.check("агент разбил оплату на части", "split_payment" in tools, reply[:100])
+    active = store.one("SELECT amount FROM payments WHERE payment_id=?", remote["active_payment_id"] or "")
+    run.check(f"в ядре активна ссылка на первую часть {half} ₽, ссылка на всю сумму снята",
+              active and abs(active["amount"] - half) < 0.01 and part_url
+              and store.one("SELECT COUNT(*) n FROM payments WHERE case_id=? AND purpose='superseded'", case["id"])["n"] == 1)
+    task = store.one("SELECT * FROM tasks WHERE case_id=? AND kind='remind_link' AND status='pending'", case["id"])
+    run.check("напоминание о второй части запланировано", task and abs(task["amount"] - half) < 0.01,
+              task and task["due_at"][:10])
+    if not task:
+        return
+    await pay_part_by_card(engine, store.case(case["id"]), half)
+    await asyncio.sleep(1)
+    await engine.tick()
+    remote = await go_core.get_case(engine.go_case_id(case))
+    run.check("ядро зачло первую часть, кейс открыт", remote["status"] == "open" and remote["remaining_minor"] == round(half * 100))
+    run.check("покупателю: «получили, осталось»", "Осталось" in rec.to("anna")[-1][0], rec.to("anna")[-1][0][:80])
+    store.shift_clock((datetime.fromisoformat(task["due_at"]) - store.now()).total_seconds() + 60)
+    await engine.tick()
+    second_url = link_of(rec.to("anna")[-1][1])
+    run.check("в назначенный день пришла ссылка на вторую часть", second_url and second_url != part_url,
+              rec.to("anna")[-1][0][:70])
+    await pay_part_by_card(engine, store.case(case["id"]), half)
+    await asyncio.sleep(1)
+    await engine.tick()
+    remote = await go_core.get_case(engine.go_case_id(case))
+    run.check("после второй части кейс закрыт и в ядре, и у агента",
+              remote["status"] == "paid" and store.case(case["id"])["status"] == "paid")
+    run.check("покупатель получил «оплата получена»", "получена" in rec.to("anna")[-1][0], rec.to("anna")[-1][0][:60])
+
+
+async def agree_retry(engine: Engine, rec: Recorder, run: Run, case: dict) -> dict | None:
+    day = (store.now() + timedelta(days=3)).date()
+    reply, _ = await say(engine, "anna", f"спишите с карты {day:%d.%m}, к этому дню деньги будут")
+    task = store.one("SELECT * FROM tasks WHERE case_id=? AND kind='retry' AND status='pending'", case["id"])
+    run.check("агент договорился о повторе списания с карты", task, reply[:100])
+    notice = store.one("SELECT * FROM tasks WHERE case_id=? AND kind='retry_notice' AND status='pending'", case["id"])
+    run.check("запланировано предупреждение накануне", notice, notice and notice["due_at"][:16])
+    return task
+
+
+async def s_retry_fail(run: Run) -> None:
+    """Повтор списания в согласованный день не прошёл → предупреждение накануне, сообщение агента, ссылка."""
+    engine, rec = fresh()
+    case = await declined_case(engine, rec, run)
+    if not case:
+        return
+    task = await agree_retry(engine, rec, run, case)
+    if not task:
+        return
+    due = datetime.fromisoformat(task["due_at"])
+    store.shift_clock((due - timedelta(days=1) - store.now()).total_seconds() + 60)
+    before = len(rec.to("anna"))
+    await engine.tick()
+    run.check("накануне покупатель получил предупреждение", len(rec.to("anna")) == before + 1
+              and "повторим" in rec.to("anna")[-1][0], rec.to("anna")[-1][0][:80])
+    store.shift_clock((due - store.now()).total_seconds() + 60)
+    await engine.tick()
+    retries = store.all_("SELECT status FROM payments WHERE case_id=? AND purpose='retry'", case["id"])
+    run.check("в согласованный день прошла одна попытка списания через MCP", len(retries) == 1, str(retries))
+    run.check("менеджер получил итог повтора", any("Повтор списания" in m and "не прошёл" in m for m in rec.manager))
+    run.check("агент написал покупателю, что делать дальше", len(rec.to("anna")) == before + 2, rec.to("anna")[-1][0][:90])
+    remote = await go_core.get_case(engine.go_case_id(case))
+    run.check("кейс в ядре открыт, долг не изменился", remote["status"] == "open"
+              and remote["remaining_minor"] == round(case["amount"] * 100))
+
+
+async def s_retry_success(run: Run) -> None:
+    """Повтор списания прошёл (покупатель привязал рабочую карту) → ядро зачло, кейс закрыт, «спасибо»."""
+    engine, rec = fresh()
+    case = await declined_case(engine, rec, run)
+    if not case:
+        return
+    task = await agree_retry(engine, rec, run, case)
+    if not task:
+        return
+    store.run("UPDATE cases SET method_id=? WHERE id=?", CARD_OK, case["id"])  # к дню списания деньги на карте есть
+    store.shift_clock((datetime.fromisoformat(task["due_at"]) - store.now()).total_seconds() + 60)
+    await engine.tick()
+    remote = await go_core.get_case(engine.go_case_id(case))
+    run.check("ядро зачло повтор списания и закрыло кейс", remote["status"] == "paid", f"остаток {remote['remaining_minor']}")
+    run.check("агент закрыл случай и поблагодарил", store.case(case["id"])["status"] == "paid"
+              and "получена" in rec.to("anna")[-1][0], rec.to("anna")[-1][0][:60])
+    run.check("менеджер получил итог повтора", any("прошёл" in m and "Повтор" in m for m in rec.manager))
+
+
+async def s_retry_manager(run: Run) -> None:
+    """Повтор с подтверждением менеджера; после отписки повтор не выполняется."""
+    from . import overrides
+    engine, rec = fresh()
+    overrides.save("policy", {"retry_needs_manager": True})
+    try:
+        case = await declined_case(engine, rec, run)
+        if not case:
+            return
+        task = await agree_retry(engine, rec, run, case)
+        if not task:
+            return
+        store.run("UPDATE cases SET method_id=? WHERE id=?", CARD_OK, case["id"])
+        store.shift_clock((datetime.fromisoformat(task["due_at"]) - store.now()).total_seconds() + 60)
+        await engine.tick()
+        appr = store.one("SELECT * FROM approvals WHERE kind='retry' AND status='pending'")
+        run.check("в день списания повтор ждёт подтверждения менеджера, денег не списано", appr
+                  and not store.all_("SELECT 1 FROM payments WHERE case_id=? AND purpose='retry'", case["id"]))
+        if appr:
+            await engine.approve(appr["id"], True)
+            remote = await go_core.get_case(engine.go_case_id(case))
+            run.check("после подтверждения списание прошло, кейс закрыт", remote["status"] == "paid")
+        # отписка до даты повтора: списания нет
+        engine2, rec2 = fresh()
+        overrides.save("policy", {"retry_needs_manager": False})
+        case2 = await declined_case(engine2, rec2, run)
+        task2 = case2 and await agree_retry(engine2, rec2, run, case2)
+        if task2:
+            await say(engine2, "anna", "передумала, отпишите меня и ничего не списывайте")
+            store.shift_clock((datetime.fromisoformat(task2["due_at"]) - store.now()).total_seconds() + 60)
+            await engine2.tick()
+            run.check("после отписки повтор не выполнен", not store.all_(
+                "SELECT 1 FROM payments WHERE case_id=? AND purpose='retry'", case2["id"]))
+    finally:
+        overrides.save("policy", {"retry_needs_manager": False})
 
 
 async def s_refund(run: Run) -> None:
@@ -292,7 +421,10 @@ SCENARIOS = {
     "decline": ("Отказ автосписания → ссылка через MCP, привязанная к ядру", s_decline),
     "smart": ("Умное напоминание в согласованное время", s_smart),
     "silence": ("Повтор при молчании и лимит", s_silence),
-    "split": ("Просьба о частях в случае из ядра", s_split),
+    "split": ("Оплата частями: часть, напоминание о второй, закрытие", s_split),
+    "retry_fail": ("Повтор списания не прошёл: предупреждение, сообщение агента", s_retry_fail),
+    "retry_ok": ("Повтор списания прошёл: ядро зачло, кейс закрыт", s_retry_success),
+    "retry_manager": ("Повтор с подтверждением менеджера; отписка отменяет повтор", s_retry_manager),
     "refund": ("Отписка и возврат через менеджера", s_refund),
     "attach": ("Сбой привязки ссылки не создаёт второй платёж", s_attach_failure),
     "pending": ("Брошенная оплата → напоминание по исходной ссылке", s_pending),
