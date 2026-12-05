@@ -8,13 +8,15 @@
 Подробно: [устройство и роли ИИ/кода](../docs/DESIGN.md), [что на самом деле умеет MCP ЮKassa](../docs/MCP_FINDINGS.md),
 [сравнение моделей](../docs/model_compare.md).
 
+**Магазину:** [подключение нового магазина](../docs/CONNECT_SHOP.md) · [как работать с агентом](../docs/MANAGER_GUIDE.md).
+
 ## Запуск
 
 ```sh
 cd orchestrator
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 cp .env.example .env          # заполнить ключи ЮKassa, MCP-токен, токен бота, ключ модели
-.venv/bin/python -m agent.seed           # демо-покупатели онлайн-школы
+.venv/bin/python -m agent.seed           # демо-покупатели онлайн-школы (или свои: python -m agent.import_customers customers.csv)
 .venv/bin/python -m agent.tg_bot         # бот + опрос ЮKassa + мини-приложение на :8088
 ```
 
